@@ -7,6 +7,7 @@
 import type { EngineInterface } from 'claude-code'
 import type { Run } from './steps'
 import { queueArgs, type Config } from './config'
+import { trace } from './run'
 
 type $ = EngineInterface
 const SCHEMA = JSON.stringify({ type: 'object', properties: { saw_image: { type: 'boolean', description: 'true only if you read the image and can see it' }, items: { type: 'array', items: { type: 'string' } } }, required: ['saw_image', 'items'] })
@@ -29,7 +30,8 @@ export function startIndependent($: $, run: Run, image: string, hash: string): v
     '--model', 'haiku', '--tools', 'Read', '--allowedTools', 'Read', '--add-dir', dir, '--json-schema', SCHEMA,
     '--output-format', 'json', prompt], { timeoutMs: 180_000 }).then(r => parseCritic(r.stdout))
   // A critic that didn't see the image gets one more try: on 11-29 one look came back unseen with no reason.
-  independent.set(key, ask().then(c => (c.seen ? c : ask())).catch(() => ({ items: [], seen: false, why: 'the critic did not run' })))
+  independent.set(key, ask().then(c => (c.seen ? c : ask())).catch((): Critic => ({ items: [], seen: false, why: 'the critic did not run' }))
+    .then(async c => { await trace($, run, { event: 'critic.list', image, seen: c.seen, why: c.why || undefined, items: c.items }); return c }))
 }
 
 /** The critic's reply: its items when it saw the image; nothing, with the reason, when it didn't. Pure. */
@@ -49,9 +51,13 @@ export async function secondOpinion(image: string | undefined, hash: string | un
 }
 
 /** The text that arrives with the critic skill: the second critic's list, to place or reject. */
+export const FIND_CAUSES = `To find the causes, for each cluster of faults ask: which step of the real craft would make these faults impossible? ` +
+  `Name the cause in the craft's own words, not as a description of the fault. Keep a cause only if it explains at least 3 faults ` +
+  `and would become one parameter or stage of the work; a cause that explains one fault is a symptom. (Maquette, 11-29: 19 open items became 3 causes this way.)`
+
 export function opinionText(got: Critic): string {
-  if (!got.seen) return `Runbook: the second critic didn't see this image (${got.why}). Write your critique on your own.`
-  return `Runbook: a second critic, who saw only this image and the ask, found these faults. In runbook_critique, put each one's number under the cause it belongs to (\`critic\`), or reject it by number with your reason; it can be wrong. Every number must be placed or rejected.\n${got.items.map((x, i) => `${i + 1}. ${x}`).join('\n')}`
+  if (!got.seen) return `Runbook: the second critic didn't see this image (${got.why}). Write your critique on your own. ${FIND_CAUSES}`
+  return `Runbook: a second critic, who saw only this image and the ask, found ${got.items.length} faults. In runbook_critique, put each one's number under the cause it belongs to (\`critic\`), or reject it by number with your reason; it can be wrong. Every number must be placed or rejected. ${FIND_CAUSES}\n${got.items.map((x, i) => `${i + 1}. ${x}`).join('\n')}`
 }
 
 /** One item into the queue: RUNBOOK_QUEUE's command, or with none set, a line in the run's todo file. */

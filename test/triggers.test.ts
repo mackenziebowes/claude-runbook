@@ -76,31 +76,44 @@ test('a queue add in Bash is not a critique: only the critique lifts the hold', 
 
 // Every reachable state, not a sample: breadth-first from nothing owed, over every event at every step, checking on
 // each state that (1) while anything is owed no write is allowed, and (2) the allowed moves alone clear it.
+const T2: Trigger[] = parseTriggers('[[trigger]]\non = "image"\nskill = "self-critic"\nthen = "critique"\n[[trigger]]\non = "image"\nskill = "the-ladder"\n')
+test('two image triggers: critic first, then the critique, then the second skill before a write', () => {
+  let p = gate(T2, 1, {}, { kind: 'image', path: '/a.png', hash: 'h' }).pending
+  expect(p).toMatchObject({ critic: 'self-critic', ladder: 'the-ladder' })
+  p = gate(T2, 1, p, { kind: 'skill', name: 'runbook:self-critic' }).pending
+  expect(gate(T2, 1, p, call('Edit', true)).decision).toMatchObject({ allow: false })
+  p = gate(T2, 1, p, { kind: 'critiqued', queued: 2 }).pending
+  expect(p.ladder).toBe('the-ladder')
+  expect(gate(T2, 1, p, call('Edit', true)).decision.allow).toBe(false)
+  p = gate(T2, 1, p, { kind: 'skill', name: 'runbook:the-ladder' }).pending
+  expect(gate(T2, 1, p, call('Edit', true)).decision.allow).toBe(true)
+})
+
 test('every reachable state: owed means no writes, and there is always a way out', () => {
   const evs: GateEvent[] = [{ kind: 'image' }, { kind: 'image', hash: 'a' }, { kind: 'image', hash: 'b' }, { kind: 'critiqued', queued: 2 },
     { kind: 'next-item' }, { kind: 'critiqued', queued: 0 }, { kind: 'skill', name: 'runbook:self-critic' }, { kind: 'skill', name: 'runbook:the-ladder' }, { kind: 'skill', name: 'nope' }]
   const writes = ['Edit', 'Write', 'Bash']
   let states = 0
-  for (const step of [1, 2, 3]) {
+  for (const TT of [T, T2]) for (const step of [1, 2, 3]) {
     const seen = new Set<string>(), todo: Pending[] = [{}]
     while (todo.length) {
       const p = todo.pop()!
       const k = JSON.stringify(p, Object.keys(p).sort())
       if (seen.has(k)) continue
       seen.add(k); states++
-      if (owed(p)) for (const w of writes) if (gate(T, step, p, call(w, true)).decision.allow) throw new Error(`write allowed while owed: ${k} ${w}`)
+      if (owed(p)) for (const w of writes) if (gate(TT, step, p, call(w, true)).decision.allow) throw new Error(`write allowed while owed: ${k} ${w}`)
       let q = p
       for (let n = 0; n < 3 && owed(q); n++) {
         const ev: GateEvent = q.critic ? { kind: 'skill', name: `runbook:${q.critic}` } : q.critique ? { kind: 'critiqued', queued: 1 } : { kind: 'skill', name: `runbook:${q.ladder}` }
-        if (!gate(T, step, q, call(ev.kind === 'critiqued' ? 'mcp__runbook__runbook_critique' : 'Skill')).decision.allow) throw new Error(`way out refused: ${k}`)
-        q = gate(T, step, q, ev).pending
+        if (!gate(TT, step, q, call(ev.kind === 'critiqued' ? 'mcp__runbook__runbook_critique' : 'Skill')).decision.allow) throw new Error(`way out refused: ${k}`)
+        q = gate(TT, step, q, ev).pending
       }
       if (owed(q)) throw new Error(`stuck: ${k}`)
-      for (const ev of evs) todo.push(gate(T, step, p, ev).pending)
+      for (const ev of evs) todo.push(gate(TT, step, p, ev).pending)
     }
   }
   expect(states).toBeGreaterThan(0)
-  console.log(`gate: ${states} reachable states checked across steps 1-3`)
+  console.log(`gate: ${states} reachable states checked across steps 1-3, two trigger sets`)
 })
 
 test('match: only looks whose path ends with the glob fire the critic', () => {

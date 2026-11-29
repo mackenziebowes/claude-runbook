@@ -21,7 +21,7 @@ export function registerGate(on: On): void {
     const run = await load($)
     const theirs = await secondOpinion(run?.pending.image, run?.pending.seen)
     const gap = unplaced(theirs.seen ? theirs.items.length : 0, causes, rejected)
-    if (gap) return { result: gap, isError: true }
+    if (gap) return { result: `${gap}\n\n${opinionText(theirs)}`, isError: true }
     const res = await critique($, await cfg($), run, causes)
     return change($, async cur => {
       if (!cur) return { run: undefined, out: { result: res.text } }
@@ -46,7 +46,12 @@ export function registerGate(on: On): void {
       if (!g.decision.allow) await trace($, run, { event: 'trigger.hold', tool, reason: g.decision.reason })
       return { run: undefined, out: g.decision.allow ? null : g.decision.reason }
     })
-    if (before) return { deny: before }
+    if (before) {
+      // While the critique is owed, the hold carries the second critic's list, so it's in front of the worker whatever
+      // else arrived (a Skill result's extra context didn't reach Maquette, 11-29 14:43).
+      const p = (await load($))?.pending
+      return { deny: p?.critique ? `${before}\n\n${opinionText(await secondOpinion(p.image, p.seen))}` : before }
+    }
     const r = await next(e)
     if (r.deny !== undefined) return r
     const events: GateEvent[] = []

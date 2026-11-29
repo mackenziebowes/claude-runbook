@@ -70,9 +70,13 @@ export function gate(triggers: Trigger[], step: number, p: Pending, ev: GateEven
   const allow: Decision = { allow: true }
   switch (ev.kind) {
     case 'image': {
-      const t = active(triggers, 'image', step)
-      if (!t || !matches(t.match, ev.path) || (ev.hash && ev.hash === p.seen)) return { pending: p, decision: allow }   // the same picture again isn't new work to critique
-      return { pending: { ...p, critic: t.skill, seen: ev.hash ?? p.seen, image: ev.path ?? p.image }, decision: allow, fired: t.skill }
+      // The first matching image trigger is the critic; any other matching one (Diorama's ladder once per look) is
+      // owed after the critique, before the next write.
+      const ts = triggers.filter(t => t.on === 'image' && step >= t.fromStep && matches(t.match, ev.path))
+      const t = ts[0]
+      if (!t || (ev.hash && ev.hash === p.seen)) return { pending: p, decision: allow }   // the same picture again isn't new work to critique
+      const also = ts[1]
+      return { pending: { ...p, critic: t.skill, seen: ev.hash ?? p.seen, image: ev.path ?? p.image, ...(also ? { ladder: also.skill } : {}) }, decision: allow, fired: t.skill }
     }
     case 'skill': {
       if (p.critic && skillMatches(ev.name, p.critic)) {
@@ -95,7 +99,7 @@ export function gate(triggers: Trigger[], step: number, p: Pending, ev: GateEven
       if (ev.tool === 'Skill' || ev.tool.startsWith('mcp__runbook__')) return { pending: p, decision: allow }
       if (p.critic) return { pending: p, decision: { allow: false, reason: `Runbook trigger: you looked at an image of your work. Call the Skill \`runbook:${p.critic}\` first, then go on.` } }
       if (!ev.writes) return { pending: p, decision: allow }
-      if (p.critique) return { pending: p, decision: { allow: false, reason: 'Runbook trigger: write the whole critique first: call runbook_critique with every fault you see in the image (each one specific and visible) and the open queue items it touches, rechecked. It queues them for you; then change the work.' } }
+      if (p.critique) return { pending: p, decision: { allow: false, reason: 'Runbook trigger: write the whole critique first, with runbook_critique, grouped by cause, and place or reject every fault on the second critic\'s list. It queues one item per cause; then change the work.' } }
       if (p.ladder) return { pending: p, decision: { allow: false, reason: `Runbook trigger: a new item starts here. Call the Skill \`runbook:${p.ladder}\` on the problem this item solves, then change the work.` } }
       return { pending: p, decision: allow }
     }
