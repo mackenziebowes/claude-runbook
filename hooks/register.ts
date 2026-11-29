@@ -50,8 +50,21 @@ export function stepPrompt(run: Run): string {
 }
 
 async function home($: any) { return (await $.env.get('HOME')) as string }
-async function load($: any) { return ((await $.store.get('run')) ?? null) as Run | null }
-async function save($: any, run: Run | null) { await $.store.set('run', run) }
+// One run per session: $.store outlives the session (a resumed session picks its run back up) and is shared by
+// every session, so the key carries the session's id; one shared key let two sessions overwrite each other's run.
+async function key($: any) {
+  try { const env = await $.process.hookEnv(); if (env.CLAUDE_CODE_SESSION_ID) return `run:${env.CLAUDE_CODE_SESSION_ID}` } catch { /* below */ }
+  return 'run'
+}
+async function load($: any) {
+  const k = await key($)
+  const run = (await $.store.get(k)) as Run | null | undefined
+  if (run || k === 'run') return run ?? null
+  const legacy = (await $.store.get('run')) as Run | null | undefined   // a run started before keys carried the session
+  if (legacy) { await $.store.set(k, legacy); await $.store.set('run', null) }
+  return legacy ?? null
+}
+async function save($: any, run: Run | null) { await $.store.set(await key($), run) }
 async function trace($: any, run: Run, event: Record<string, unknown>) {
   const dir = `${await home($)}/.local/state/runbook`
   const line = JSON.stringify({ t: new Date(await $.clock.now()).toISOString(), run: run.id, runbook: run.name, step: run.at + 1, ...event })
@@ -137,7 +150,7 @@ export const register: Register = (on) => {
     const steps: Step[] = []
     for (const f of files) steps.push(parseStep(f.split('/').pop()!, (await $.fs.read(f)) as string))
     const id = `${name}-${new Date(await $.clock.now()).toISOString().replace(/[:.]/g, '').slice(0, 15)}`
-    const fresh: Run = { id, name, ask: rest.join(' ') || '(no ask given)', dir, steps, at: 0, tries: 0 }
+    const fresh: Run = { id, name, ask: rest.join(' ') || '(no ask given)', dir, steps, at: 0, tries: 0, loading: true }
     await save($, fresh)
     await trace($, fresh, { event: 'run.start', ask: fresh.ask, steps: steps.map(s => ({ file: s.file, skills: s.skills, check: s.check ?? null })) })
     // A command.run started inside this command's own hook never runs: open the step once it has returned.
@@ -193,12 +206,21 @@ export const register: Register = (on) => {
     return { result: `Stopped ${run.name} at step ${run.at + 1}. Trace: ~/.local/state/runbook/${run.id}.jsonl` }
   })
 
+  // The step is loading until the turn that carries its text starts: only then can a turn end with the step open.
+  on('turn.start', async ($, e, next) => {
+    const r = await next(e)
+    if ((e as any).agentId !== undefined) return r
+    const run = await load($)
+    if (run?.loading && String((e as any).text ?? '').includes(`Step ${run.at + 1} of ${run.steps.length}`)) { run.loading = false; await save($, run) }
+    return r
+  })
+
   on('turn.complete', async ($, e, next) => {
     const r = await next(e)
     if ((e as any).agentId !== undefined || (e as any).reason !== 'answer') return r
     const run = await load($)
     if (!run) return r
-    if (run.loading) { run.loading = false; await save($, run); return r } // the turn told to end for the skill load
+    if (run.loading) return r // the step's skills are still on their way: no nudge until the step's own turn starts
     const n = (run.nudges ?? 0) + 1
     if (n > 3) return r
     run.nudges = n; await save($, run)
