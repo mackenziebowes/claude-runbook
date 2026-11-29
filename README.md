@@ -31,6 +31,24 @@ What to do.
 
 When a step opens, the mod copies that step's skills into this plugin's `skills/`, which links to `~/.local/state/runbook/skills`. It searches the agent's home `skills/`, then mbsi-skills, then `~/.claude/skills`, and marks each copy `disable-model-invocation: true` so it stays out of the skill listing. It then runs `/reload-plugins` and `/runbook:<skill>`, with the step's prompt as the last skill's arguments. The skill arrives as a skill, which outranks chat history and rules.
 
+## Triggers
+
+A runbook folder may hold `triggers.toml`: skills that fire on events in the work, not at a step.
+
+```
+[[trigger]]
+on = "image"          # the agent read an image of its work
+skill = "self-critic"
+then = "queue-add"    # the next edit waits until the critic's items are in the queue
+from_step = 4
+
+[[trigger]]
+on = "edit"           # the first edit after a queue item is added or started
+skill = "the-ladder"
+```
+
+A trigger holds the agent's next action until it calls the skill. The queue becomes the recursion: critique breaks the work into items, each item gets its ladder, and every new render brings new critique. A runbook in an agent's own `runbooks/` folder comes ahead of a shared one with the same name.
+
 ## Trace
 
 `~/.local/state/runbook/<run>.jsonl` has one JSON line per event: `run.start`, `step.open`, `skill.load` / `skill.missing`, `check` (the command, exit code, output and evidence), `step.done`, `nudge`, `run.stop` (with its reason) and `run.done`.
