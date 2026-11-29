@@ -26,6 +26,7 @@ What to do.
 - A step with no `check` passes on its evidence, and the trace holds that evidence for a reviewer.
 - A failed check returns its output to the model, which tries again.
 - If a turn ends with a step still open, the model gets a nudge, at most 3 per step.
+- After 3 failed checks, the model is told to stop with `runbook_stop` and say why (the work can't pass honestly, or the check is wrong), not to game the check.
 
 ## How skills arrive
 
@@ -37,17 +38,37 @@ A runbook folder may hold `triggers.toml`: skills that fire on events in the wor
 
 ```
 [[trigger]]
-on = "image"          # the agent read an image of its work
+on = "image"          # the agent saw an image of its work (a Read of a .png/.jpg/.webp/.gif, or a tool that returned an image)
 skill = "self-critic"
-then = "queue-add"    # the next edit waits until the critic's items are in the queue
+then = "queue-add"    # after the skill, writes wait until its items are queued
 from_step = 4
 
 [[trigger]]
-on = "edit"           # the first edit after a queue item is added or started
+on = "edit"           # a new queue item begins: the critic's items were queued, or `queue start` / `queue release` ran
 skill = "the-ladder"
 ```
 
-A trigger holds the agent's next action until it calls the skill. The queue becomes the recursion: critique breaks the work into items, each item gets its ladder, and every new render brings new critique. A runbook in an agent's own `runbooks/` folder comes ahead of a shared one with the same name.
+A trigger holds the agent's next action until it has called the skill:
+- After an image, everything waits for the critic.
+- After the critic, writes (Edit, Write, and Bash that writes files) wait until its items are in the queue. A real `queue add` prints a q-number; an `echo` doesn't count.
+- When a new item begins, writes wait for the ladder.
+- The same image again (same content hash) doesn't re-arm the critic.
+- A critique that finds nothing new is closed with `runbook_no_new_items` and a reason, which goes in the trace.
+
+The queue is the recursion: critique breaks the work into items, each item gets its ladder, and every new render brings new critique.
+
+A runbook in an agent's own `runbooks/` folder comes ahead of a shared one with the same name.
+
+## Code and tests
+
+- `hooks/triggers.ts` is the whole gate, as a pure state machine.
+- `hooks/steps.ts` holds the pure step parsing and prompts.
+- `hooks/run.ts` holds everything that touches `$`: one lock around every change to the run, the trace, and staging.
+- `hooks/register.ts` holds the hooks.
+
+`bun test test/` runs the tests: the pure parts, every gate transition, and a property test over 5,000 random event orders (while something is owed, no write gets through, and the allowed moves always clear what's owed). agent-spaces' pre-commit hook runs them when a commit touches this mod.
+
+Skills are staged once at the start of a run, with one plugin reload. A step's hidden copies are named `step-<skill>`, a skill from the agent's home is prefixed `<agent>-`, and trigger skills are visible copies under their own names, so two runs can't overwrite each other's copies.
 
 ## Trace
 

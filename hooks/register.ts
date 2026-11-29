@@ -1,24 +1,16 @@
+// runbook: a task is a sequence of steps, each done best with its own skills loaded at that moment (a skill's text
+// arrives privileged, above chat, rules and CLAUDE.md), plus triggers that load skills on events in the work.
+// Mackenzie 2026-11-29 11:01: "a plugin that 1) causes the model to follow a specific sequence of tasks 2) loads the
+// correctly indicated skill at the right moment in sequence 3) produces a trace that is evaluateable."
+// The pieces: steps.ts (pure: steps, prompts), triggers.ts (pure: the gate), run.ts (state, trace, staging).
 import type { Register } from 'claude-code'
-import { parseTriggers, IMAGE, EDIT_TOOLS, skillMatches, type Trigger, type Pending } from './triggers'
-import { parseStep, stepPrompt, goalOf, type Step, type Run } from './steps'
-import { home, load, save, trace, stage, open } from './run'
+import { parseTriggers, gate, bashWrites, EDIT_TOOLS, IMAGE, type GateEvent, type Trigger } from './triggers'
+import { parseStep, stepPrompt, failText, type Step, type Run } from './steps'
+import { home, load, change, trace, stage, open } from './run'
 
-// runbook: a task is a sequence of steps, and each step is done best with its own skills loaded at that moment
-// (a skill's text arrives privileged, above chat, rules and CLAUDE.md). Mackenzie 2026-11-29 11:01: "a plugin that
-// 1) causes the model to follow a specific sequence of tasks 2) loads the correctly indicated skill at the right
-// moment in sequence 3) produces a trace that is evaluateable."
-//
-// A runbook is a folder ~/dev/agent-spaces/runbooks/<name>/ of step files, run in name order (01-*.md, 02-*.md).
-// A step file may open with a header:
-//   ---
-//   skills: [prove-it, mbsi-fact-find]
-//   check: bash command run from ~/dev that exits 0 when the step is done
-//   ---
-// /runbook <name> <ask> starts a run; the model sets the goal, works the step, and calls runbook_done with its
-// evidence. The check runs; pass opens the next step with its skills, fail returns the output. The trace is
-// ~/.local/state/runbook/<run>.jsonl, one line per event.
-
-const TOOL = 'mcp__runbook__runbook_done'
+const DONE = 'mcp__runbook__runbook_done', STOP = 'mcp__runbook__runbook_stop', NONE = 'mcp__runbook__runbook_no_new_items'
+type Input = Record<string, unknown>
+const str = (v: unknown) => (typeof v === 'string' ? v : '')
 
 export const register: Register = (on) => {
   on('session.start', async ($, e, next) => {
@@ -34,163 +26,181 @@ export const register: Register = (on) => {
       description: 'Stop the running runbook when the current step cannot honestly be finished (a check that cannot pass, a missing input). Give the reason; it goes in the trace.',
       inputSchema: { type: 'object', properties: { why: { type: 'string' } }, required: ['why'] },
     })
+    await $.tool.register({
+      name: 'runbook_no_new_items', isDeferred: false,
+      description: 'After a self-critique, say that it found nothing that is not already in your queue, with the reason. Use it only when that is true; it goes in the trace.',
+      inputSchema: { type: 'object', properties: { why: { type: 'string' } }, required: ['why'] },
+    })
     return r
   })
 
   on('command.run', { command: 'runbook' }, async ($, e) => {
-    const [verb, ...rest] = e.args.trim().split(/\s+/)
-    const run = await load($)
+    const [verb = '', ...rest] = e.args.trim().split(/\s+/)
     if (!verb || verb === 'status') {
-      if (!run) return { text: 'No runbook running. Start one: /runbook <name> <ask>' }
-      return { text: `${run.name} (${run.id}): step ${run.at + 1} of ${run.steps.length}, ${run.steps[run.at].title}; tries ${run.tries}` }
+      const run = await load($)
+      return { text: run ? `${run.name} (${run.id}): step ${run.at + 1} of ${run.steps.length}, ${run.steps[run.at]?.title ?? ''}; tries ${run.tries}` : 'No runbook running. Start one: /runbook <name> <ask>' }
     }
     if (verb === 'stop') {
-      if (run) { await trace($, run, { event: 'run.stop' }); await save($, null) }
-      return { text: run ? `Stopped ${run.name} at step ${run.at + 1}. Trace: ~/.local/state/runbook/${run.id}.jsonl` : 'No runbook running.' }
+      return change($, async run => {
+        if (run) await trace($, run, { event: 'run.stop', why: 'stopped by /runbook stop' })
+        return { run: run ? null : undefined, out: { text: run ? `Stopped ${run.name} at step ${run.at + 1}. Trace: ~/.local/state/runbook/${run.id}.jsonl` : 'No runbook running.' } }
+      })
     }
-    const agent = (await $.env.get('AGENT_BROWSER_SESSION')) as string | undefined
-    const own = agent ? `${await home($)}/dev/agent-spaces/${agent.toLowerCase()}/runbooks/${verb}` : ''
+    // The agent's own runbooks/<name> comes ahead of the shared one; a path is used as it is.
+    const h = await home($)
+    const agent = str(await $.env.get('AGENT_BROWSER_SESSION')).toLowerCase()
+    const own = agent ? `${h}/dev/agent-spaces/${agent}/runbooks/${verb}` : ''
     const hasOwn = own ? (await $.process.run(['test', '-d', own])).exitCode === 0 : false
-    const dir = verb.includes('/') ? verb.replace(/^~/, await home($)) : hasOwn ? own : `${await home($)}/dev/agent-spaces/runbooks/${verb}`
-    const name = dir.replace(/\/+$/, '').split('/').pop()!
+    const dir = verb.includes('/') ? verb.replace(/^~/, h) : hasOwn ? own : `${h}/dev/agent-spaces/runbooks/${verb}`
+    const name = dir.replace(/\/+$/, '').split('/').pop() ?? verb
     const ls = await $.process.run(['bash', '-c', 'ls -1 "$1"/[0-9]*.md 2>/dev/null', '_', dir])
     const files = ls.stdout.split('\n').filter(Boolean).sort()
     if (files.length === 0) return { text: `No runbook "${verb}": ${dir} has no numbered step files (01-*.md).` }
     const steps: Step[] = []
-    for (const f of files) steps.push(parseStep(f.split('/').pop()!, (await $.fs.read(f)) as string))
-    const id = `${name}-${new Date(await $.clock.now()).toISOString().replace(/[:.]/g, '').slice(0, 15)}`
+    for (const f of files) steps.push(parseStep(f.split('/').pop() ?? f, String(await $.fs.read(f))))
     let triggers: Trigger[] = []
-    try { triggers = parseTriggers((await $.fs.read(`${dir}/triggers.toml`)) as string) } catch { /* none */ }
-    const fresh: Run = { id, name, ask: rest.join(' ') || '(no ask given)', dir, steps, at: 0, tries: 0, loading: true, triggers, pending: {} }
-    await save($, fresh)
-    for (const t of triggers) { const { from } = await stage($, t.skill, true); await trace($, fresh, { event: from ? 'trigger.ready' : 'trigger.missing', on: t.on, skill: t.skill, from }) }
-    await trace($, fresh, { event: 'run.start', ask: fresh.ask, steps: steps.map(s => ({ file: s.file, skills: s.skills, check: s.check ?? null })) })
+    try { triggers = parseTriggers(String(await $.fs.read(`${dir}/triggers.toml`))) } catch { /* none */ }
+    const id = `${name}-${new Date(await $.clock.now()).toISOString().replace(/[:.]/g, '').slice(0, 15)}`
+    const run: Run = { id, name, ask: rest.join(' ') || '(no ask given)', dir, steps, at: 0, tries: 0, loading: true, triggers, pending: {}, staged: {} }
+    // Every skill the run will need is staged now, with one reload, so steps don't reload the session's plugins.
+    for (const sk of new Set(steps.flatMap(s => s.skills))) {
+      const r = await stage($, sk, false)
+      if (r.name) run.staged[`step:${sk}`] = r.name
+      await trace($, run, { event: r.name ? 'skill.load' : 'skill.missing', skill: sk, as: r.name, from: r.from, err: r.err || undefined })
+    }
+    for (const t of triggers) {
+      const r = await stage($, t.skill, true)
+      if (r.name) { run.staged[`trigger:${t.skill}`] = r.name; t.skill = r.name }
+      await trace($, run, { event: r.name ? 'trigger.ready' : 'trigger.missing', on: t.on, skill: t.skill, from: r.from, err: r.err || undefined })
+    }
+    await change($, () => ({ run, out: null }))
+    await trace($, run, { event: 'run.start', ask: run.ask, steps: steps.map(s => ({ file: s.file, skills: s.skills, check: s.check ?? null })) })
     // A command.run started inside this command's own hook never runs: open the step once it has returned.
     void $.clock.sleep(500).then(async () => {
-      if (triggers.length) await $.command.run({ command: 'reload-plugins' })
-      await open($, fresh)
+      if (Object.keys(run.staged).length) await $.command.run({ command: 'reload-plugins' })
+      await open($, run)
     })
     return { text: `Runbook ${name}: ${steps.length} steps. Trace: ~/.local/state/runbook/${id}.jsonl` }
   })
 
-  on('tool.run', { tool: TOOL }, async ($, e) => {
+  on('tool.run', { tool: DONE }, async ($, e) => {
+    const evidence = str((e as Input).evidence)
     const run = await load($)
-    const evidence = String((e as any).evidence ?? '')
     if (!run) return { result: 'No runbook is running; nothing to finish.' }
     const s = run.steps[run.at]
-    let pass = true, out = ''
-    if (s.check) {
+    let pass = true, out = '', exit: number | null = null
+    if (s?.check) {
       const r = await $.process.run(['bash', '-lc', `cd ~/dev && ${s.check}`], { timeoutMs: 600_000 })
-      pass = r.exitCode === 0
+      pass = r.exitCode === 0; exit = r.exitCode
       out = `${r.stdout}${r.stderr}`.slice(-2000)
-      await trace($, run, { event: 'check', command: s.check, exit: r.exitCode, output: out, evidence })
-    } else {
-      await trace($, run, { event: 'check', command: null, exit: null, evidence })
     }
-    if (!pass) {
-      run.tries += 1; await save($, run)
-      return { result: `Step ${run.at + 1} is not done: its check failed.\n${out}\nFix it, then call runbook_done again.` }
-    }
-    await trace($, run, { event: 'step.done', tries: run.tries })
-    if (run.at + 1 >= run.steps.length) {
-      await trace($, run, { event: 'run.done' }); await save($, null)
-      return { result: `Runbook ${run.name} finished: all ${run.steps.length} steps passed. The goal is met. Trace: ~/.local/state/runbook/${run.id}.jsonl` }
-    }
-    run.at += 1; run.tries = 0; await save($, run)
-    const nx = run.steps[run.at]
-    // A prompt sent while this turn runs can be lost, so a step with no skills comes back in this result and the
-    // model goes straight on; a step with skills loads them when this turn ends, carrying the step with them.
-    if (nx.skills.length === 0) {
-      await trace($, run, { event: 'step.open', title: nx.title, file: nx.file, skills: [], check: nx.check ?? null })
-      return { result: `Step ${run.at} passed.\n\n${stepPrompt(run)}` }
-    }
-    run.loading = true; await save($, run)
-    void $.clock.sleep(500).then(() => open($, run))
-    return { result: `Step ${run.at} passed. Step ${run.at + 1} of ${run.steps.length} (${nx.title}) needs its skills (${nx.skills.join(', ')}): end your turn now, and it opens with them.` }
+    await trace($, run, { event: 'check', command: s?.check ?? null, exit, output: out, evidence })
+    return change($, async cur => {
+      const now = cur ?? run
+      if (!pass) {
+        now.tries += 1
+        await trace($, now, { event: now.tries >= 3 ? 'check.escalate' : 'check.fail', tries: now.tries })
+        return { run: now, out: { result: failText(now.at + 1, now.tries, out) } }
+      }
+      await trace($, now, { event: 'step.done', tries: now.tries })
+      if (now.at + 1 >= now.steps.length) {
+        await trace($, now, { event: 'run.done' })
+        return { run: null, out: { result: `Runbook ${now.name} finished: all ${now.steps.length} steps passed. Trace: ~/.local/state/runbook/${now.id}.jsonl` } }
+      }
+      now.at += 1; now.tries = 0; now.nudges = 0
+      const nx = now.steps[now.at]
+      // A prompt sent while this turn runs can be lost, so a step with no skills comes back in this result; a step
+      // with skills loads them when this turn ends, carrying the step with them.
+      if (!nx || nx.skills.length === 0) {
+        await trace($, now, { event: 'step.open', title: nx?.title, file: nx?.file, skills: [], check: nx?.check ?? null })
+        return { run: now, out: { result: `Step ${now.at} passed.\n\n${stepPrompt(now)}` } }
+      }
+      now.loading = true
+      void $.clock.sleep(500).then(() => open($, now))
+      return { run: now, out: { result: `Step ${now.at} passed. Step ${now.at + 1} of ${now.steps.length} (${nx.title}) needs its skills (${nx.skills.join(', ')}): end your turn now, and it opens with them.` } }
+    })
   })
 
-  // Triggers, 1: after an image is read, the model is told to call the critic, and is held until it does.
-  on('tool.run', { tool: 'Read' }, async ($, e, next) => {
-    const r: any = await next(e)
-    const run = await load($)
-    const path = String((e as any).file_path ?? '')
-    const t = run?.triggers?.find(t => t.on === 'image' && run.at + 1 >= t.fromStep)
-    if (!run || !t || !IMAGE.test(path) || r?.deny) return r
-    run.pending = { ...(run.pending ?? {}), critic: t.skill }; await save($, run)
-    await trace($, run, { event: 'trigger.image', path, skill: t.skill })
-    return { ...r, context: [...(r.context ?? []), `Runbook trigger: you just looked at an image of your work. Call the Skill \`runbook:${t.skill}\` now, before anything else.`] }
-  })
+  on('tool.run', { tool: NONE }, async ($, e) => change($, async run => {
+    if (!run) return { run: undefined, out: { result: 'No runbook is running.' } }
+    const g = gate(run.triggers, run.at + 1, run.pending, { kind: 'no-new-items' })
+    run.pending = g.pending
+    await trace($, run, { event: 'trigger.no-new-items', why: str((e as Input).why) })
+    return { run, out: { result: 'Noted: nothing new to queue from this critique. Go on with the item you are on.' } }
+  }))
 
-  // Triggers, 2: the gate. Skill calls clear what they answer; queue add clears the queue hold and arms the ladder;
-  // an edit waits for what is still owed.
+  on('tool.run', { tool: STOP }, async ($, e) => change($, async run => {
+    if (!run) return { run: undefined, out: { result: 'No runbook is running.' } }
+    await trace($, run, { event: 'run.stop', why: str((e as Input).why) })
+    return { run: null, out: { result: `Stopped ${run.name} at step ${run.at + 1}. Trace: ~/.local/state/runbook/${run.id}.jsonl` } }
+  }))
+
+  // The trigger gate: the machine (triggers.ts) decides before a tool runs, and learns what happened after it.
   on('tool.call', async ($, e, next) => {
-    const run = await load($)
-    if (!run?.triggers?.length || (e as any).agentId !== undefined) return next(e)
-    const p: Pending = run.pending ?? {}
-    const tool = String((e as any).tool)
-    const step = run.at + 1
-    if (tool === 'Skill') {
-      const called = String((e as any).skill ?? '')
-      const r: any = await next(e)
-      if (r?.deny || r?.isError) return r
-      const now = (await load($)) ?? run, q: Pending = now.pending ?? {}
-      if (q.critic && skillMatches(called, q.critic)) {
-        const t = now.triggers?.find(t => t.on === 'image')
-        now.pending = { ...q, critic: undefined, queue: t?.then === 'queue-add' ? true : q.queue }
-        await save($, now); await trace($, now, { event: 'trigger.skill', skill: called })
-      } else if (q.ladder && skillMatches(called, q.ladder)) {
-        now.pending = { ...q, ladder: undefined }; await save($, now); await trace($, now, { event: 'trigger.skill', skill: called })
-      }
-      return r
+    if ((e as Input).agentId !== undefined) return next(e)
+    const run0 = await load($)
+    if (!run0?.triggers.length) return next(e)
+    const input = e as Input, tool = str(input.tool), cmd = str(input.command)
+    const writes = EDIT_TOOLS.has(tool) || (tool === 'Bash' && bashWrites(cmd))
+    const before = await change($, async run => {
+      if (!run) return { run: undefined, out: null }
+      const g = gate(run.triggers, run.at + 1, run.pending, { kind: 'call', tool, writes })
+      if (!g.decision.allow) await trace($, run, { event: 'trigger.hold', tool, reason: g.decision.reason })
+      return { run: undefined, out: g.decision.allow ? null : g.decision.reason }
+    })
+    if (before) return { deny: before }
+    const r = await next(e)
+    if (r.deny !== undefined) return r
+    const events: GateEvent[] = []
+    if (tool === 'Skill') events.push({ kind: 'skill', name: str(input.skill) })
+    if (tool === 'Read' && IMAGE.test(str(input.file_path))) {
+      const h = await $.process.run(['sha256sum', str(input.file_path)])
+      events.push({ kind: 'image', hash: h.exitCode === 0 ? h.stdout.split(' ')[0] : undefined })
     }
-    if (tool.startsWith('mcp__runbook__')) return next(e)
-    if (p.critic) return { deny: `Runbook trigger: you looked at an image of your work. Call the Skill \`runbook:${p.critic}\` first, then go on.` }
+    else if (tool !== 'Read' && JSON.stringify(r.result ?? '').includes('"type":"image"')) events.push({ kind: 'image' })
     if (tool === 'Bash') {
-      const cmd = String((e as any).command ?? '')
-      if (/\bqueue\s+(add|start)\b/.test(cmd)) {
-        const lt = run.triggers.find(t => t.on === 'edit' && step >= t.fromStep)
-        run.pending = { ...p, queue: false, ladder: lt ? lt.skill : p.ladder }
-        await save($, run); await trace($, run, { event: 'trigger.queue', command: cmd.slice(0, 200) })
+      const stdout = str((r.result as Input | undefined)?.stdout)
+      if (/\bqueue\s+add\b/.test(cmd) && /\bq\d+\b/i.test(stdout)) events.push({ kind: 'queued' })
+      if (/\bqueue\s+(start|release)\b/.test(cmd) && !(r as Input).isError) events.push({ kind: 'next-item' })
+    }
+    if (!events.length) return r
+    const notes = await change($, async run => {
+      if (!run) return { run: undefined, out: [] as string[] }
+      const say: string[] = []
+      for (const ev of events) {
+        const g = gate(run.triggers, run.at + 1, run.pending, ev)
+        run.pending = g.pending
+        await trace($, run, { event: `trigger.${ev.kind}`, tool, fired: g.fired, pending: g.pending })
+        if (ev.kind === 'image' && g.fired) say.push(`Runbook trigger: you just looked at an image of your work. Call the Skill \`runbook:${g.fired}\` now, before anything else.`)
+        if ((ev.kind === 'queued' || ev.kind === 'next-item') && g.fired) say.push(`Runbook trigger: before you change the work for this item, call the Skill \`runbook:${g.fired}\` on the problem it solves.`)
       }
-      return next(e)
-    }
-    if (EDIT_TOOLS.has(tool)) {
-      if (p.queue) return { deny: 'Runbook trigger: put each of the critic\'s items in your queue first (`queue add "<the fix>" --from <you>`, one per item), then edit.' }
-      if (p.ladder) return { deny: `Runbook trigger: before you edit, call the Skill \`runbook:${p.ladder}\` on the problem this edit solves, then edit.` }
-    }
-    return next(e)
+      return { run, out: say }
+    })
+    return notes.length ? { ...r, context: [...(r.context ?? []), ...notes] } : r
   })
 
-  // The run keeps going without /goal (a plugin can't set one): a turn that ends with a step still open gets one
-  // nudge back, at most 3 a step, unless the next step's skills are loading.
-  on('tool.run', { tool: 'mcp__runbook__runbook_stop' }, async ($, e) => {
-    const run = await load($)
-    if (!run) return { result: 'No runbook is running.' }
-    await trace($, run, { event: 'run.stop', why: String((e as any).why ?? '') })
-    await save($, null)
-    return { result: `Stopped ${run.name} at step ${run.at + 1}. Trace: ~/.local/state/runbook/${run.id}.jsonl` }
-  })
-
-  // The step is loading until the turn that carries its text starts: only then can a turn end with the step open.
+  // A turn that ends with a step still open gets a nudge back, at most 3 a step; none while its skills are on their
+  // way, which ends when the turn carrying the step's text starts.
   on('turn.start', async ($, e, next) => {
     const r = await next(e)
-    if ((e as any).agentId !== undefined) return r
-    const run = await load($)
-    if (run?.loading && String((e as any).text ?? '').includes(`Step ${run.at + 1} of ${run.steps.length}`)) { run.loading = false; await save($, run) }
+    if (e.agentId !== undefined) return r
+    await change($, async run => {
+      if (!run?.loading || !e.text.includes(`Step ${run.at + 1} of ${run.steps.length}`)) return { run: undefined, out: null }
+      run.loading = false
+      return { run, out: null }
+    })
     return r
   })
-
   on('turn.complete', async ($, e, next) => {
     const r = await next(e)
-    if ((e as any).agentId !== undefined || (e as any).reason !== 'answer') return r
-    const run = await load($)
-    if (!run) return r
-    if (run.loading) return r // the step's skills are still on their way: no nudge until the step's own turn starts
-    const n = (run.nudges ?? 0) + 1
-    if (n > 3) return r
-    run.nudges = n; await save($, run)
-    await trace($, run, { event: 'nudge', n })
-    void $.prompt.submit({ text: `Runbook ${run.name}, step ${run.at + 1} of ${run.steps.length} (${run.steps[run.at].title}) is still open. Finish it and call runbook_done with your evidence, or, if it can't honestly be done, call runbook_stop with the reason.` })
+    if ((e as Input).agentId !== undefined || e.reason !== 'answer') return r
+    const nudge = await change($, async run => {
+      if (!run || run.loading || (run.nudges ?? 0) >= 3) return { run: undefined, out: null }
+      run.nudges = (run.nudges ?? 0) + 1
+      await trace($, run, { event: 'nudge', n: run.nudges })
+      return { run, out: `Runbook ${run.name}, step ${run.at + 1} of ${run.steps.length} (${run.steps[run.at]?.title ?? ''}) is still open. Finish it and call runbook_done with your evidence, or, if it can't honestly be done, call runbook_stop with the reason.` }
+    })
+    if (nudge) void $.prompt.submit({ text: nudge })
     return r
   })
 }
