@@ -4,12 +4,13 @@
 // correctly indicated skill at the right moment in sequence 3) produces a trace that is evaluateable."
 // The pieces: steps.ts (pure: steps, prompts), triggers.ts (pure: the gate), run.ts (state, trace, staging).
 import type { Register } from 'claude-code'
-import { parseTriggers, type Trigger } from './triggers'
-import { parseStep, stepPrompt, failText, type Step, type Run } from './steps'
-import { home, load, change, trace, stage, open, cfg } from './run'
+
+import { stepPrompt, failText } from './steps'
+import { load, change, trace, open } from './run'
+import { startRun } from './start'
 import { registerGate } from './gate'
 
-const DONE = 'mcp__runbook__runbook_done', STOP = 'mcp__runbook__runbook_stop'
+const DONE = 'mcp__runbook__runbook_done', START = 'mcp__runbook__runbook_start', STOP = 'mcp__runbook__runbook_stop'
 type Input = Record<string, unknown>
 const str = (v: unknown) => (typeof v === 'string' ? v : '')
 
@@ -21,6 +22,11 @@ export const register: Register = (on) => {
       name: 'runbook_done', isDeferred: false,
       description: 'Finish the current runbook step: give your evidence; the step\'s check runs, and a pass opens the next step with its skills.',
       inputSchema: { type: 'object', properties: { evidence: { type: 'string' } }, required: ['evidence'] },
+    })
+    await $.tool.register({
+      name: 'runbook_start', isDeferred: false,
+      description: 'Start a runbook: give its folder path (or its name, found in RUNBOOK_PATH) and the ask. Its first step opens with its skills. Only one runbook runs per session.',
+      inputSchema: { type: 'object', properties: { runbook: { type: 'string' }, ask: { type: 'string' } }, required: ['runbook', 'ask'] },
     })
     await $.tool.register({
       name: 'runbook_stop', isDeferred: false,
@@ -52,43 +58,12 @@ export const register: Register = (on) => {
       })
     }
     // A name is looked up in RUNBOOK_PATH's folders, in order (config.ts); a path is used as it is.
-    const h = await home($), c = await cfg($)
-    let dir = verb.replace(/^~(?=\/)/, h)
-    if (!verb.includes('/')) {
-      const found = await $.process.run(['bash', '-c', 'for d in "$@"; do [ -d "$d" ] && { echo "$d"; exit 0; }; done; exit 1', '_', ...c.runbookDirs.map(d => `${d.dir}/${verb}`)])
-      if (found.exitCode !== 0) return { text: `No runbook "${verb}" in ${c.runbookDirs.map(d => d.dir).join(', ')} (set RUNBOOK_PATH, or give a path).` }
-      dir = found.stdout.trim()
-    }
-    const name = dir.replace(/\/+$/, '').split('/').pop() ?? verb
-    const ls = await $.process.run(['bash', '-c', 'ls -1 "$1"/[0-9]*.md 2>/dev/null', '_', dir])
-    const files = ls.stdout.split('\n').filter(Boolean).sort()
-    if (files.length === 0) return { text: `No runbook "${verb}": ${dir} has no numbered step files (01-*.md).` }
-    const steps: Step[] = []
-    for (const f of files) steps.push(parseStep(f.split('/').pop() ?? f, String(await $.fs.read(f))))
-    let triggers: Trigger[] = []
-    try { triggers = parseTriggers(String(await $.fs.read(`${dir}/triggers.toml`))) } catch { /* none */ }
-    const id = `${name}-${new Date(await $.clock.now()).toISOString().replace(/[:.]/g, '').slice(0, 15)}`
-    const run: Run = { id, name, ask: rest.join(' ') || '(no ask given)', dir, steps, at: 0, tries: 0, loading: true, triggers, pending: {}, staged: {} }
-    // Every skill the run will need is staged now, with one reload, so steps don't reload the session's plugins.
-    for (const sk of new Set(steps.flatMap(s => s.skills))) {
-      const r = await stage($, c, sk, false)
-      if (r.name) run.staged[`step:${sk}`] = r.name
-      await trace($, run, { event: r.name ? 'skill.load' : 'skill.missing', skill: sk, as: r.name, from: r.from, err: r.err || undefined })
-    }
-    for (const t of triggers) {
-      const r = await stage($, c, t.skill, true)
-      if (r.name) { run.staged[`trigger:${t.skill}`] = r.name; t.skill = r.name }
-      await trace($, run, { event: r.name ? 'trigger.ready' : 'trigger.missing', on: t.on, skill: t.skill, from: r.from, err: r.err || undefined })
-    }
-    await change($, () => ({ run, out: null }))
-    await trace($, run, { event: 'run.start', ask: run.ask, steps: steps.map(s => ({ file: s.file, skills: s.skills, check: s.check ?? null })) })
-    // A command.run started inside this command's own hook never runs: open the step once it has returned.
-    void $.clock.sleep(500).then(async () => {
-      if (Object.keys(run.staged).length) await $.command.run({ command: 'reload-plugins' })
-      await open($, run)
-    })
-    return { text: `Runbook ${name}: ${steps.length} steps. Trace: ~/.local/state/runbook/${id}.jsonl` }
+    return { text: await startRun($, verb, rest.join(' '), 'command') }
   })
+
+  // A Claude can start a runbook itself: a slash command only starts from a typed line (found by a fresh Sonnet
+  // following using-runbooks, 11-29).
+  on('tool.run', { tool: START }, async ($, e) => ({ result: await startRun($, str((e as Input).runbook), str((e as Input).ask), 'tool') }))
 
   on('tool.run', { tool: DONE }, async ($, e) => {
     const evidence = str((e as Input).evidence)

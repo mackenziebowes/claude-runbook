@@ -10,7 +10,7 @@ Skills are the strongest way to tell a model how to do one kind of work: their t
 /plugin install runbook --marketplace mackenziebowes/claude-runbook
 ```
 
-Answer `y` to add the marketplace, then pick a scope. Try it:
+Answer `y` to add the marketplace, then pick a scope. The plugin ships a skill, `runbook:using-runbooks`, that teaches a Claude everything below: tell yours to load it. Try it:
 
 ```
 /runbook ~/.claude/plugins/marketplaces/claude-runbook/example/smoke prove it
@@ -34,7 +34,7 @@ What to do in this step.
 - The model calls `runbook_done` with its evidence to finish a step. A failed check returns its output; after 3 failures the model is told to stop with `runbook_stop` and say why, not to game the check.
 - A turn that ends with a step still open gets a nudge, at most 3 per step, and only when the runbook started that turn.
 
-`/runbook <name> <ask>` finds `<name>` in `RUNBOOK_PATH`; a path works too. `/runbook status` and `/runbook stop` show or end the run.
+`/runbook <name> <ask>` finds `<name>` in `RUNBOOK_PATH`; a path works too. A Claude can start one itself with the tool `runbook_start`. `/runbook status` and `/runbook stop` show or end the run.
 
 ## Triggers
 
