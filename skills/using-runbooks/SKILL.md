@@ -124,7 +124,7 @@ The events, in roughly the order they happen:
 - **Triggers:** `trigger.image`, `trigger.skill`, `trigger.hold`, and `critique`, which holds `causes`, `rejected`, the second critic's list (`theirs`) and `queued`.
 - **Nudges:** `nudge`.
 
-To judge a run, read `check` outputs for what really passed, and `critique` lines for how many faults each cause explained and what was rejected and why.
+`/runbook trace [run]` (or `bun bin/trace.ts [run ...]` in the plugin's folder, every run with no argument) scores a run: steps done, looks, critiques, faults per cause, minutes per look, and how many of the second critic's faults were placed, rejected or never seen. To judge a run by hand, read `check` outputs for what really passed, and `critique` lines for how many faults each cause explained and what was rejected and why.
 
 ## 9. When something's off
 

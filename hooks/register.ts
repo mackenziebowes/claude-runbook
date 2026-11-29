@@ -8,6 +8,7 @@ import type { Register } from 'claude-code'
 import { stepPrompt, failText } from './steps'
 import { load, change, trace, open } from './run'
 import { startRun } from './start'
+import { score, scoreText, type Line } from './score'
 import { registerGate } from './gate'
 
 const DONE = 'mcp__runbook__runbook_done', START = 'mcp__runbook__runbook_start', STOP = 'mcp__runbook__runbook_stop'
@@ -17,7 +18,7 @@ const str = (v: unknown) => (typeof v === 'string' ? v : '')
 export const register: Register = (on) => {
   on('session.start', async ($, e, next) => {
     const r = await next(e)
-    await $.command.register({ name: 'runbook', description: 'Walk a runbook: /runbook <name> <ask> | status | stop', argumentHint: '<name> <ask>' })
+    await $.command.register({ name: 'runbook', description: 'Walk a runbook: /runbook <name> <ask> | status | trace [run] | stop', argumentHint: '<name> <ask>' })
     await $.tool.register({
       name: 'runbook_done', isDeferred: false,
       description: 'Finish the current runbook step: give your evidence; the step\'s check runs, and a pass opens the next step with its skills.',
@@ -50,6 +51,14 @@ export const register: Register = (on) => {
     if (!verb || verb === 'status') {
       const run = await load($)
       return { text: run ? `${run.name} (${run.id}): step ${run.at + 1} of ${run.steps.length}, ${run.steps[run.at]?.title ?? ''}; tries ${run.tries}` : 'No runbook running. Start one: /runbook <name> <ask>' }
+    }
+    if (verb === 'trace') {
+      // Score a run from its trace: the named one, or the newest.
+      const dir = `${String(await $.env.get('HOME'))}/.local/state/runbook`
+      const f = rest[0] ? `${dir}/${rest[0].replace(/\.jsonl$/, '')}.jsonl` : (await $.process.run(['sh', '-c', 'ls -t "$1"/*.jsonl 2>/dev/null | head -1', '_', dir])).stdout.trim()
+      if (!f) return { text: 'No runbook traces yet.' }
+      const lines = String(await $.fs.read(f)).split('\n').filter(Boolean).map(l => JSON.parse(l) as Line)
+      return { text: scoreText(score(lines)) }
     }
     if (verb === 'stop') {
       return change($, async run => {
