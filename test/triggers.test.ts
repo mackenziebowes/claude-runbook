@@ -69,27 +69,31 @@ test('a critique with nothing new clears the queue hold without arming a ladder'
   expect(p.ladder).toBeUndefined()
 })
 
-// Property: over random event orders, (1) while anything is owed, no write is allowed; (2) from every state
-// reached, the allowed moves alone (call the owed skill, queue add) always reach nothing owed: no deadlock.
-test('random event orders: owed means no writes, and there is always a way out', () => {
-  const pick = <X>(xs: X[], r: () => number) => xs[Math.floor(r() * xs.length)]!
-  let seed = 42
-  const r = () => ((seed = (seed * 1103515245 + 12345) % 2 ** 31) / 2 ** 31)
-  const evs: GateEvent[] = [{ kind: 'image' }, { kind: 'image', hash: 'x' }, { kind: 'no-new-items' }, { kind: 'queued' }, { kind: 'next-item' }, { kind: 'skill', name: 'runbook:self-critic' },
-    { kind: 'skill', name: 'runbook:the-ladder' }, { kind: 'skill', name: 'nope' }]
-  for (let i = 0; i < 5000; i++) {
-    let p: Pending = {}
-    const step = 1 + Math.floor(r() * 3)
-    for (let j = 0; j < 12; j++) {
-      p = gate(T, step, p, pick(evs, r)).pending
-      if (owed(p)) expect(gate(T, step, p, call(pick(['Edit', 'Write', 'Bash'], r), true)).decision.allow).toBe(false)
+// Every reachable state, not a sample: breadth-first from nothing owed, over every event at every step, checking on
+// each state that (1) while anything is owed no write is allowed, and (2) the allowed moves alone clear it.
+test('every reachable state: owed means no writes, and there is always a way out', () => {
+  const evs: GateEvent[] = [{ kind: 'image' }, { kind: 'image', hash: 'a' }, { kind: 'image', hash: 'b' }, { kind: 'queued' },
+    { kind: 'next-item' }, { kind: 'no-new-items' }, { kind: 'skill', name: 'runbook:self-critic' }, { kind: 'skill', name: 'runbook:the-ladder' }, { kind: 'skill', name: 'nope' }]
+  const writes = ['Edit', 'Write', 'Bash']
+  let states = 0
+  for (const step of [1, 2, 3]) {
+    const seen = new Set<string>(), todo: Pending[] = [{}]
+    while (todo.length) {
+      const p = todo.pop()!
+      const k = JSON.stringify(p, Object.keys(p).sort())
+      if (seen.has(k)) continue
+      seen.add(k); states++
+      if (owed(p)) for (const w of writes) if (gate(T, step, p, call(w, true)).decision.allow) throw new Error(`write allowed while owed: ${k} ${w}`)
       let q = p
-      for (let k = 0; k < 4 && owed(q); k++) {
+      for (let n = 0; n < 3 && owed(q); n++) {
         const ev: GateEvent = q.critic ? { kind: 'skill', name: `runbook:${q.critic}` } : q.queue ? { kind: 'queued' } : { kind: 'skill', name: `runbook:${q.ladder}` }
-        expect(gate(T, step, q, call(ev.kind === 'queued' ? 'Bash' : 'Skill')).decision.allow).toBe(true)
+        if (!gate(T, step, q, call(ev.kind === 'queued' ? 'Bash' : 'Skill')).decision.allow) throw new Error(`way out refused: ${k}`)
         q = gate(T, step, q, ev).pending
       }
-      expect(owed(q)).toBe(false)
+      if (owed(q)) throw new Error(`stuck: ${k}`)
+      for (const ev of evs) todo.push(gate(T, step, p, ev).pending)
     }
   }
+  expect(states).toBeGreaterThan(0)
+  console.log(`gate: ${states} reachable states checked across steps 1-3`)
 })
