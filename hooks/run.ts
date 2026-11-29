@@ -21,11 +21,22 @@ export async function cfg($: $): Promise<Config> {
 
 // One run per session: $.store outlives the session and is shared by every session, so the key carries the
 // session's id (one shared key let two sessions overwrite each other's run).
+// The key and whether this session has a run are kept in the module (one per session's process), so a session with
+// no run pays nothing per tool call (it paid a hookEnv and a store read on every call before 11-29 15:20).
+let cachedKey: string | undefined
+let hasRun: boolean | undefined
 async function key($: $): Promise<string> {
-  try { const env = await $.process.hookEnv(); if (env.CLAUDE_CODE_SESSION_ID) return `run:${env.CLAUDE_CODE_SESSION_ID}` } catch { /* below */ }
+  if (cachedKey) return cachedKey
+  try { const env = await $.process.hookEnv(); if (env.CLAUDE_CODE_SESSION_ID) return (cachedKey = `run:${env.CLAUDE_CODE_SESSION_ID}`) } catch { /* below */ }
   return 'run'
 }
-export async function load($: $): Promise<Run | null> { return ((await $.store.get(await key($))) ?? null) as Run | null }
+export async function load($: $): Promise<Run | null> {
+  const run = ((await $.store.get(await key($))) ?? null) as Run | null
+  hasRun = run !== null
+  return run
+}
+/** False only when this session is known to have no run: the tool.call hook's early way out. */
+export const mayHaveRun = () => hasRun !== false
 
 // Parallel tool calls each run these hooks; every read-change-write of the run goes through one chain so none is
 // lost. The chain is the module's, so it covers this session's process.
@@ -40,7 +51,7 @@ export function change<T>($: $, fn: (run: Run | null) => Promise<{ run: Run | nu
   return locked(async () => {
     const before = await load($)
     const { run, out } = await fn(before)
-    if (run !== undefined) await $.store.set(await key($), run)
+    if (run !== undefined) { await $.store.set(await key($), run); hasRun = run !== null }
     return out
   })
 }

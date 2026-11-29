@@ -2,7 +2,8 @@
 // runbook_critique takes the whole critique (critique.ts). Registered from register.ts.
 import type { On } from 'claude-code'
 import { gate, bashWrites, EDIT_TOOLS, IMAGE, type GateEvent } from './triggers'
-import { load, change, trace, cfg } from './run'
+import { load, change, trace, cfg, mayHaveRun } from './run'
+import { imagesIn } from './images'
 import { startIndependent, critique, secondOpinion, opinionText, unplaced, type Cause, type Rejected } from './critique'
 
 const CRITIQUE = 'mcp__runbook__runbook_critique'
@@ -36,6 +37,7 @@ export function registerGate(on: On): void {
   // The trigger gate: the machine (triggers.ts) decides before a tool runs, and learns what happened after it.
   on('tool.call', async ($, e, next) => {
     if ((e as Input).agentId !== undefined) return next(e)
+    if (!mayHaveRun()) return next(e)
     const run0 = await load($)
     if (!run0?.triggers.length) return next(e)
     const input = e as Input, tool = str(input.tool), cmd = str(input.command)
@@ -60,7 +62,7 @@ export function registerGate(on: On): void {
       const h = await $.process.run(['sha256sum', str(input.file_path)])
       events.push({ kind: 'image', hash: h.exitCode === 0 ? h.stdout.split(' ')[0] : undefined, path: str(input.file_path) })
     }
-    else if (tool !== 'Read' && JSON.stringify(r.result ?? '').includes('"type":"image"')) events.push({ kind: 'image' })
+    else if (tool !== 'Read') for (const hash of imagesIn(r.result)) events.push({ kind: 'image', hash })
     if (tool === 'Bash') {
       if (/\bqueue\s+start\b/.test(cmd) && !(r as Input).isError) events.push({ kind: 'next-item' })
     }
