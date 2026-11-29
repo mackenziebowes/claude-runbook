@@ -1,84 +1,88 @@
 # runbook
 
-Walks a runbook one step at a time. Each step loads its own skills when it opens, ends on its check, and leaves a trace.
+A Claude Code plugin that walks a model through a task one step at a time. Each step loads the skills it needs at the moment it opens, ends on a check, and leaves a trace you can read afterwards.
 
-Mackenzie, 2026-11-29 11:01: "a plugin that 1) causes the model to follow a specific sequence of tasks 2) loads the correctly indicated skill at the right moment in sequence 3) produces a trace that is evaluateable."
+Skills are the strongest way to tell a model how to do one kind of work: their text arrives above the chat, the rules and CLAUDE.md, and a model follows it closely. But a real task has many steps, each wanting different skills, and a pile of skills loaded all at once is mostly noise. A runbook puts the right skill in front of the model at the right step.
 
-## Use
+## Install
 
-- `/runbook <name> <ask>` runs `~/dev/agent-spaces/runbooks/<name>/`. A path works too: `/runbook ~/some/folder <ask>`.
-- `/runbook status` and `/runbook stop` show or end the current run.
-- The model calls `runbook_done` with its evidence when a step is done, or `runbook_stop` with its reason when it can't honestly finish one.
+```
+/plugin install runbook --marketplace mackenziebowes/claude-runbook
+```
+
+Answer `y` to add the marketplace, then pick a scope. Try it:
+
+```
+/runbook ~/.claude/plugins/marketplaces/claude-runbook/example/smoke prove it
+```
 
 ## A runbook
 
-It's a folder of step files, run in name order (`01-*.md`, `02-*.md` …). A step file can start with a header:
+A folder of step files, run in name order (`01-*.md`, `02-*.md`, ...). Each can start with a header:
 
 ```
 ---
-skills: [prove-it, mbsi-fact-find]
-check: bash run from ~/dev that exits 0 when the step is done
+skills: [prove-it]
+check: test -s ~/work/plan.md
 ---
-# The step's title
-What to do.
+# Write the plan
+What to do in this step.
 ```
 
-- A step with no `check` passes on its evidence, and the trace holds that evidence for a reviewer.
-- A failed check returns its output to the model, which tries again.
-- If a turn ends with a step still open, the model gets a nudge, at most 3 per step.
-- After 3 failed checks, the model is told to stop with `runbook_stop` and say why (the work can't pass honestly, or the check is wrong), not to game the check.
+- `skills` load when the step opens, as skills, with the step's text as their arguments.
+- `check` is a shell command that exits 0 when the step is done. A step without one passes on the evidence the model gives, which goes in the trace.
+- The model calls `runbook_done` with its evidence to finish a step. A failed check returns its output; after 3 failures the model is told to stop with `runbook_stop` and say why, not to game the check.
+- A turn that ends with a step still open gets a nudge, at most 3 per step, and only when the runbook started that turn.
 
-## How skills arrive
-
-When a step opens, the mod copies that step's skills into this plugin's `skills/`, which links to `~/.local/state/runbook/skills`. It searches the agent's home `skills/`, then mbsi-skills, then `~/.claude/skills`, and marks each copy `disable-model-invocation: true` so it stays out of the skill listing. It then runs `/reload-plugins` and `/runbook:<skill>`, with the step's prompt as the last skill's arguments. The skill arrives as a skill, which outranks chat history and rules.
+`/runbook <name> <ask>` finds `<name>` in `RUNBOOK_PATH`; a path works too. `/runbook status` and `/runbook stop` show or end the run.
 
 ## Triggers
 
-A runbook folder may hold `triggers.toml`: skills that fire on events in the work, not at a step.
+A runbook can also load skills on events in the work, from a `triggers.toml` beside its steps:
 
 ```
 [[trigger]]
-on = "image"          # the agent saw an image of its work (a Read of a .png/.jpg/.webp/.gif, or a tool that returned an image)
+on = "image"          # the model looked at an image of its work
 skill = "self-critic"
-then = "queue-add"    # after the skill, writes wait until its items are queued
-from_step = 4
+then = "critique"     # writes wait for the whole critique
+from_step = 2
 
 [[trigger]]
-on = "edit"           # a new queue item begins: the critic's items were queued, or `queue start` / `queue release` ran
+on = "edit"           # a new piece of work begins
 skill = "the-ladder"
 ```
 
-A trigger holds the agent's next action until it has called the skill:
-- After an image, everything waits for the critic.
-- After the critic, writes (Edit, Write, and Bash that writes files) wait until its items are in the queue. A real `queue add` prints a q-number; an `echo` doesn't count.
-- When a new item begins, writes wait for the ladder.
-- The same image again (same content hash) doesn't re-arm the critic.
-- A critique that finds nothing new is closed with `runbook_no_new_items` and a reason, which goes in the trace.
+When the model looks at an image, it must call the critic skill before anything else, then write its whole critique with `runbook_critique`: every fault it can see, and the open items the image touches, rechecked. Each fault goes into its queue. At the same time a second critic, a fresh Haiku that sees only the image and the ask, writes its own list; the faults it found that the model missed are queued too. Edits wait until the critique is in. Each new piece of work loads `the-ladder` before the first edit. The same image twice doesn't re-arm the critic.
 
-The queue is the recursion: critique breaks the work into items, each item gets its ladder, and every new render brings new critique.
+`example/critic` shows it on a picture the model draws and improves.
 
-A runbook in an agent's own `runbooks/` folder comes ahead of a shared one with the same name.
+## Config
 
-## Code and tests
+All from environment variables, so a team can point it at its own folders:
 
-- `hooks/triggers.ts` is the whole gate, as a pure state machine.
-- `hooks/steps.ts` holds the pure step parsing and prompts.
-- `hooks/run.ts` holds everything that touches `$`: one lock around every change to the run, the trace, and staging.
-- `hooks/register.ts` holds the hooks.
+| Variable | Default | What it is |
+|---|---|---|
+| `RUNBOOK_PATH` | `./runbooks:~/.claude/runbooks` | folders that hold runbooks |
+| `RUNBOOK_SKILLS` | `~/.claude/skills` | folders to find skills in; the plugin's own `pool/` comes last |
+| `RUNBOOK_QUEUE` | unset: items go to `~/.local/state/runbook/<run>.todo.md` | command that adds one item: `{item}` and `{from}` are filled in |
+| `RUNBOOK_AGENT` | `agent` | the name the model's own items are filed under |
 
-`bun test test/` runs the tests: the pure parts, every gate transition, and a property test over 5,000 random event orders (while something is owed, no write gets through, and the allowed moves always clear what's owed). agent-spaces' pre-commit hook runs them when a commit touches this mod.
-
-Skills are staged once at the start of a run, with one plugin reload. A step's hidden copies are named `step-<skill>`, a skill from the agent's home is prefixed `<agent>-`, and trigger skills are visible copies under their own names, so two runs can't overwrite each other's copies.
+Any value can name another variable as `{env:NAME}`; a folder whose variable is empty is skipped. With one folder per agent, `RUNBOOK_SKILLS=~/agents/{env:AGENT}/skills:~/.claude/skills` gives each agent its own versions of a skill.
 
 ## Trace
 
-`~/.local/state/runbook/<run>.jsonl` has one JSON line per event: `run.start`, `step.open`, `skill.load` / `skill.missing`, `check` (the command, exit code, output and evidence), `step.done`, `nudge`, `run.stop` (with its reason) and `run.done`.
+Every run writes `~/.local/state/runbook/<run>.jsonl`, one JSON line per event: steps opened, skills loaded, checks with their output, critiques with both critics' lists, triggers held and answered, nudges.
 
-## Try it
+## Code
 
-`/runbook ~/dev/agent-spaces/mods/runbook/example/smoke prove it` runs 3 steps. Steps 1 and 3 load `prove-it`, and each step has a check.
+- `hooks/steps.ts`, `hooks/triggers.ts`, `hooks/config.ts`: pure. The trigger gate is one state machine.
+- `hooks/run.ts`: state, trace, staging. `hooks/gate.ts`, `hooks/critique.ts`, `hooks/register.ts`: the hooks.
+- `bun test test/`: the pure parts, and every reachable state of the gate, checked for two things: while anything is owed no write gets through, and the allowed moves always clear it.
 
-## Today's limits
+## Cost
 
-- A plugin can't set `/goal`, so the turn-end nudge does that job.
-- The trace has no token counts yet.
+The second critic is two Haiku calls per image looked at, about US$0.004 on our runs.
+
+## Licence
+
+MIT. `pool/prove-it` is adapted from Lauren Tan's pstack (MIT, see its `credits.md`).

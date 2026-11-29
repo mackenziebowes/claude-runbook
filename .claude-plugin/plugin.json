@@ -1,6 +1,10 @@
 {
   "name": "runbook",
   "version": "0.1.0",
-  "description": "Walk a runbook step by step under /goal: each step loads its skills, ends on its check, and leaves a trace",
-  "license": "MIT"
+  "description": "Walk Claude through a task step by step: each step loads its skills, ends on its check, and leaves a trace",
+  "license": "MIT",
+  "author": {
+    "name": "Mackenzie Bowes",
+    "url": "https://www.mackenziebowes.com"
+  }
 }

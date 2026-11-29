@@ -2,7 +2,7 @@
 // runbook_critique takes the whole critique (critique.ts). Registered from register.ts.
 import type { On } from 'claude-code'
 import { gate, bashWrites, EDIT_TOOLS, IMAGE, type GateEvent } from './triggers'
-import { load, change, trace } from './run'
+import { load, change, trace, cfg } from './run'
 import { startIndependent, critique } from './critique'
 
 const CRITIQUE = 'mcp__runbook__runbook_critique'
@@ -14,8 +14,7 @@ export function registerGate(on: On): void {
     const input = e as Input
     const faults = Array.isArray(input.faults) ? input.faults.filter((x): x is string => typeof x === 'string' && x.trim() !== '') : []
     const run = await load($)
-    const agent = str(await $.env.get('AGENT_BROWSER_SESSION')) || 'agent'
-    const res = await critique($, run?.pending.image, faults, agent)
+    const res = await critique($, await cfg($), run, faults)
     return change($, async cur => {
       if (!cur) return { run: undefined, out: { result: res.text } }
       const g = gate(cur.triggers, cur.at + 1, cur.pending, { kind: 'critiqued', queued: res.queued.length })

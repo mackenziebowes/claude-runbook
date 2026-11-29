@@ -5,6 +5,7 @@
 // The faults it found that the worker didn't are queued beside the worker's, and the trace keeps both lists.
 import type { EngineInterface } from 'claude-code'
 import type { Run } from './steps'
+import { queueArgs, type Config } from './config'
 
 type $ = EngineInterface
 const SCHEMA = JSON.stringify({ type: 'object', properties: { items: { type: 'array', items: { type: 'string' } } }, required: ['items'] })
@@ -39,23 +40,31 @@ async function missed($: $, mine: string[], theirs: string[]): Promise<string[]>
   try { const xs = JSON.parse(m?.[0] ?? '[]') as unknown; return Array.isArray(xs) ? xs.filter((x): x is string => typeof x === 'string') : theirs } catch { return theirs }
 }
 
-async function queueAdd($: $, title: string, from: string): Promise<string | null> {
-  const r = await $.process.run(['queue', 'add', title, '--from', from])
-  return r.exitCode === 0 ? (r.stdout.match(/\bq\d+\b/i)?.[0] ?? null) : null
+/** One item into the queue: RUNBOOK_QUEUE's command, or with none set, a line in the run's todo file. */
+async function queueAdd($: $, c: Config, run: Run | null, title: string, from: string): Promise<string | null> {
+  if (c.queue) {
+    const r = await $.process.run(queueArgs(c.queue, title, from))
+    return r.exitCode === 0 ? (r.stdout.match(/\bq\d+\b/i)?.[0] ?? 'queued') : null
+  }
+  const h = String(await $.env.get('HOME'))
+  const r = await $.process.run(['sh', '-c', 'mkdir -p "$1" && printf -- "- [ ] %s (%s)\\n" "$3" "$4" >> "$1/$2.todo.md"', '_', `${h}/.local/state/runbook`, run?.id ?? 'no-run', title, from])
+  return r.exitCode === 0 ? 'todo' : null
 }
 
 export type CritiqueResult = { queued: string[]; theirs: string[]; missed: string[]; text: string }
 
 /** Queue the worker's faults, wait for the independent critic, queue what it found that the worker missed. */
-export async function critique($: $, image: string | undefined, mine: string[], agent: string): Promise<CritiqueResult> {
+export async function critique($: $, c: Config, run: Run | null, mine: string[]): Promise<CritiqueResult> {
+  const image = run?.pending.image, agent = c.agent
   const queued: string[] = []
-  for (const it of mine) { const q = await queueAdd($, it, agent); if (q) queued.push(q) }
+  for (const it of mine) { const q = await queueAdd($, c, run, it, agent); if (q) queued.push(q) }
   const theirs = image ? await (independent.get(image) ?? Promise.resolve([])) : []
   if (image) independent.delete(image)
   const miss = await missed($, mine, theirs)
   const extra: string[] = []
-  for (const it of miss) { const q = await queueAdd($, `${it} (second critic)`, 'critic'); if (q) extra.push(q) }
-  const text = `Queued your ${queued.length} (${queued.join(', ') || 'none'}).` +
+  for (const it of miss) { const q = await queueAdd($, c, run, `${it} (second critic)`, 'critic'); if (q) extra.push(q) }
+  const where = c.queue ? '' : ` in ~/.local/state/runbook/${run?.id ?? 'no-run'}.todo.md`
+  const text = `Queued your ${queued.length}${where} (${queued.join(', ') || 'none'}).` +
     (theirs.length ? ` A second critic listed ${theirs.length} faults; ${miss.length} weren't on your list and are queued as ${extra.join(', ') || 'none (queue add failed)'}:\n${miss.map(x => `- ${x}`).join('\n')}` : ' No second critique for this image.')
   return { queued: [...queued, ...extra], theirs, missed: miss, text }
 }

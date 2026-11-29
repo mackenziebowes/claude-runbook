@@ -6,7 +6,7 @@
 import type { Register } from 'claude-code'
 import { parseTriggers, type Trigger } from './triggers'
 import { parseStep, stepPrompt, failText, type Step, type Run } from './steps'
-import { home, load, change, trace, stage, open } from './run'
+import { home, load, change, trace, stage, open, cfg } from './run'
 import { registerGate } from './gate'
 
 const DONE = 'mcp__runbook__runbook_done', STOP = 'mcp__runbook__runbook_stop'
@@ -50,12 +50,14 @@ export const register: Register = (on) => {
         return { run: run ? null : undefined, out: { text: run ? `Stopped ${run.name} at step ${run.at + 1}. Trace: ~/.local/state/runbook/${run.id}.jsonl` : 'No runbook running.' } }
       })
     }
-    // The agent's own runbooks/<name> comes ahead of the shared one; a path is used as it is.
-    const h = await home($)
-    const agent = str(await $.env.get('AGENT_BROWSER_SESSION')).toLowerCase()
-    const own = agent ? `${h}/dev/agent-spaces/${agent}/runbooks/${verb}` : ''
-    const hasOwn = own ? (await $.process.run(['test', '-d', own])).exitCode === 0 : false
-    const dir = verb.includes('/') ? verb.replace(/^~/, h) : hasOwn ? own : `${h}/dev/agent-spaces/runbooks/${verb}`
+    // A name is looked up in RUNBOOK_PATH's folders, in order (config.ts); a path is used as it is.
+    const h = await home($), c = await cfg($)
+    let dir = verb.replace(/^~(?=\/)/, h)
+    if (!verb.includes('/')) {
+      const found = await $.process.run(['bash', '-c', 'for d in "$@"; do [ -d "$d" ] && { echo "$d"; exit 0; }; done; exit 1', '_', ...c.runbookDirs.map(d => `${d.dir}/${verb}`)])
+      if (found.exitCode !== 0) return { text: `No runbook "${verb}" in ${c.runbookDirs.map(d => d.dir).join(', ')} (set RUNBOOK_PATH, or give a path).` }
+      dir = found.stdout.trim()
+    }
     const name = dir.replace(/\/+$/, '').split('/').pop() ?? verb
     const ls = await $.process.run(['bash', '-c', 'ls -1 "$1"/[0-9]*.md 2>/dev/null', '_', dir])
     const files = ls.stdout.split('\n').filter(Boolean).sort()
@@ -68,12 +70,12 @@ export const register: Register = (on) => {
     const run: Run = { id, name, ask: rest.join(' ') || '(no ask given)', dir, steps, at: 0, tries: 0, loading: true, triggers, pending: {}, staged: {} }
     // Every skill the run will need is staged now, with one reload, so steps don't reload the session's plugins.
     for (const sk of new Set(steps.flatMap(s => s.skills))) {
-      const r = await stage($, sk, false)
+      const r = await stage($, c, sk, false)
       if (r.name) run.staged[`step:${sk}`] = r.name
       await trace($, run, { event: r.name ? 'skill.load' : 'skill.missing', skill: sk, as: r.name, from: r.from, err: r.err || undefined })
     }
     for (const t of triggers) {
-      const r = await stage($, t.skill, true)
+      const r = await stage($, c, t.skill, true)
       if (r.name) { run.staged[`trigger:${t.skill}`] = r.name; t.skill = r.name }
       await trace($, run, { event: r.name ? 'trigger.ready' : 'trigger.missing', on: t.on, skill: t.skill, from: r.from, err: r.err || undefined })
     }
@@ -94,7 +96,7 @@ export const register: Register = (on) => {
     const s = run.steps[run.at]
     let pass = true, out = '', exit: number | null = null
     if (s?.check) {
-      const r = await $.process.run(['bash', '-lc', `cd ~/dev && ${s.check}`], { timeoutMs: 600_000 })
+      const r = await $.process.run(['bash', '-lc', s.check], { timeoutMs: 600_000 })
       pass = r.exitCode === 0; exit = r.exitCode
       out = `${r.stdout}${r.stderr}`.slice(-2000)
     }

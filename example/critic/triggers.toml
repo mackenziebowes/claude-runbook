@@ -1,0 +1,7 @@
+[[trigger]]
+on = "image"
+skill = "self-critic"
+then = "critique"     # after the skill, writes wait for the full critique (runbook_critique)
+[[trigger]]
+on = "edit"
+skill = "the-ladder"

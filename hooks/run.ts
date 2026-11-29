@@ -1,11 +1,23 @@
 // Everything that touches $: the run's state (one per session, in $.store, changed only under the lock), its
-// trace, and staging skills into this plugin's skills/ (a link to ~/.local/state/runbook/skills).
+// trace, the config (config.ts) and staging skills into this plugin's own skills/.
 import type { EngineInterface } from 'claude-code'
 import { stepPrompt, type Run } from './steps'
+import { config, type Config } from './config'
 
 type $ = EngineInterface
 
 export async function home($: $): Promise<string> { return String(await $.env.get('HOME')) }
+
+/** The config from this session's environment. $.env.get takes literal names only, and RUNBOOK_ values may name any
+ *  variable as {env:NAME}, so the whole environment is read once. */
+export async function cfg($: $): Promise<Config> {
+  const r = await $.process.run(['env', '-0'])
+  const vals: Record<string, string> = {}
+  for (const kv of r.stdout.split('\0')) { const i = kv.indexOf('='); if (i > 0) vals[kv.slice(0, i)] = kv.slice(i + 1) }
+  const c = config(n => vals[n], await home($))
+  // The skills this plugin ships (pool/) come last, so its examples run on a machine with none of them installed.
+  return { ...c, skillDirs: [...c.skillDirs, { dir: `${$.plugin.root}/pool`, tag: '' }] }
+}
 
 // One run per session: $.store outlives the session and is shared by every session, so the key carries the
 // session's id (one shared key let two sessions overwrite each other's run).
@@ -39,26 +51,26 @@ export async function trace($: $, run: Run, event: Record<string, unknown>): Pro
   await $.process.run(['sh', '-c', 'mkdir -p "$1" && printf "%s\\n" "$2" >> "$1/$3.jsonl"', '_', dir, line, run.id])
 }
 
-/** Copy a skill from the pool into this plugin under a name of its own: `step-` for a step's hidden copy (no
- *  model invocation, out of the listing), `<agent>-` when it came from the agent's home. Returns the staged name. */
-export async function stage($: $, skill: string, visible: boolean): Promise<{ name: string | null; from: string | null; err: string }> {
-  const h = await home($)
-  const agent = String((await $.env.get('AGENT_BROWSER_SESSION')) ?? '').toLowerCase()
+/** Copy a skill from the first skill folder that has it into this plugin's skills/, under a name of its own: `step-`
+ *  for a step's hidden copy (no model invocation, out of the listing), and the folder's tag (the {env:} values in its
+ *  path, such as the agent's name) ahead of it, so two agents' versions of one skill never share a copy. */
+export async function stage($: $, c: Config, skill: string, visible: boolean): Promise<{ name: string | null; from: string | null; err: string }> {
   const script = `
 set -e
-skill="$1"; dir="$2"; vis="$6"; agent="$7"
-for src in "$3/$skill" "$4/$skill" "$5/$skill"; do
+skill="$1"; dst_root="$2"; vis="$3"; shift 3
+while [ $# -gt 0 ]; do
+  src="$1/$skill"; tag="$2"; shift 2
   [ -f "$src/SKILL.md" ] || continue
-  name="$skill"; [ "$src" = "$3/$skill" ] && [ -n "$agent" ] && name="$agent-$name"; [ "$vis" = visible ] || name="step-$name"
-  dst="$dir/$name"; mkdir -p "$dst"; cp -rLT "$src" "$dst"
+  name="$skill"; [ -n "$tag" ] && name="$tag-$name"; [ "$vis" = visible ] || name="step-$name"
+  dst="$dst_root/$name"; mkdir -p "$dst"; cp -rLT "$src" "$dst"
   sed -i "0,/^name:.*/s//name: $name/" "$dst/SKILL.md"
   [ "$vis" = visible ] || grep -q '^disable-model-invocation:' "$dst/SKILL.md" || sed -i '0,/^---$/s//---\\ndisable-model-invocation: true/' "$dst/SKILL.md"
   printf '%s\\n%s\\n' "$name" "$src"; exit 0
 done
 exit 3`
-  const r = await $.process.run(['bash', '-c', script, '_', skill, `${h}/.local/state/runbook/skills`,
-    agent ? `${h}/dev/agent-spaces/${agent}/skills` : '/nonexistent', `${h}/dev/products/mbsi/mbsi-skills/skills`, `${h}/.claude/skills`, visible ? 'visible' : 'hidden', agent])
-  if (r.exitCode !== 0) return { name: null, from: null, err: `exit ${r.exitCode}: ${r.stderr.slice(-400)}` }
+  const r = await $.process.run(['bash', '-c', script, '_', skill, `${$.plugin.root}/skills`, visible ? 'visible' : 'hidden',
+    ...c.skillDirs.flatMap(d => [d.dir, d.tag])])
+  if (r.exitCode !== 0) return { name: null, from: null, err: r.exitCode === 3 ? `not in ${c.skillDirs.map(d => d.dir).join(', ')}` : `exit ${r.exitCode}: ${r.stderr.slice(-400)}` }
   const [name = null, from = null] = r.stdout.trim().split('\n')
   return { name, from, err: '' }
 }

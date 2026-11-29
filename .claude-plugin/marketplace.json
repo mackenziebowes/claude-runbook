@@ -1,0 +1,13 @@
+{
+  "name": "claude-runbook",
+  "owner": {
+    "name": "Mackenzie Bowes"
+  },
+  "plugins": [
+    {
+      "name": "runbook",
+      "source": "./"
+    }
+  ],
+  "description": "runbook: walk Claude through a task step by step, loading the right skills at each step, with a trace."
+}
