@@ -19,7 +19,7 @@ export function registerGate(on: On): void {
       if (!cur) return { run: undefined, out: { result: res.text } }
       const g = gate(cur.triggers, cur.at + 1, cur.pending, { kind: 'critiqued', queued: res.queued.length })
       cur.pending = g.pending
-      await trace($, cur, { event: 'critique', image: run?.pending.image, mine: faults, rechecked: str(input.rechecked), theirs: res.theirs, missed: res.missed, queued: res.queued, fired: g.fired })
+      await trace($, cur, { event: 'critique', image: run?.pending.image, mine: faults, rechecked: str(input.rechecked), theirs: res.theirs, missed: res.missed, critic: res.critic, queued: res.queued, fired: g.fired })
       const ladder = g.fired ? `\n\nBefore you change the work for the top item, call the Skill \`runbook:${g.fired}\` on the problem it solves.` : ''
       return { run: cur, out: { result: res.text + ladder } }
     })
