@@ -8,7 +8,7 @@ import type { Register } from 'claude-code'
 import { stepPrompt, failText } from './steps'
 import { load, change, trace, open } from './run'
 import { startRun } from './start'
-import { score, scoreText, type Line } from './score'
+import { score, scoreText, timeline, type Line } from './score'
 import { registerGate } from './gate'
 
 const DONE = 'mcp__runbook__runbook_done', START = 'mcp__runbook__runbook_start', STOP = 'mcp__runbook__runbook_stop'
@@ -58,7 +58,7 @@ export const register: Register = (on) => {
       const f = rest[0] ? `${dir}/${rest[0].replace(/\.jsonl$/, '')}.jsonl` : (await $.process.run(['sh', '-c', 'ls -t "$1"/*.jsonl 2>/dev/null | head -1', '_', dir])).stdout.trim()
       if (!f) return { text: 'No runbook traces yet.' }
       const lines = String(await $.fs.read(f)).split('\n').filter(Boolean).map(l => JSON.parse(l) as Line)
-      return { text: scoreText(score(lines)) }
+      return { text: scoreText(score(lines)) + '\n' + timeline(lines) }
     }
     if (verb === 'stop') {
       return change($, async run => {

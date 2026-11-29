@@ -61,3 +61,24 @@ export function scoreText(s: Score): string {
     `  second critic: listed ${c.listed}, placed ${c.placed}, rejected ${c.rejected}, unseen looks ${c.unseen}; holds ${s.holds}, nudges ${s.nudges}`,
   ].join('\n')
 }
+
+/** Each step's path through the run, one line per step: when it opened, its checks (exit codes, in order), nudges,
+ *  and how it ended; a stop's reason in full, since that is what a reader came for. Pure. */
+export function timeline(lines: Line[]): string {
+  const at = (l: Line) => l.t.slice(11, 16)
+  const steps = new Map<number, { open?: string; checks: string[]; nudges: number; end?: string }>()
+  const get = (n: number) => steps.get(n) ?? (steps.set(n, { checks: [], nudges: 0 }), steps.get(n)!)
+  let stop = ''
+  for (const l of lines) {
+    const s = get(l.step)
+    if (l.event === 'step.open') s.open ??= at(l)
+    else if (l.event === 'check') s.checks.push(String(l.exit ?? '?'))
+    else if (l.event === 'nudge') s.nudges++
+    else if (l.event === 'step.done') s.end = `done ${at(l)}`
+    else if (l.event === 'check.escalate') s.end = `escalated ${at(l)}`
+    else if (l.event === 'run.stop') { s.end = `stopped ${at(l)}`; stop = String(l.why ?? '') }
+  }
+  const rows = [...steps].filter(([, s]) => s.open).sort(([a], [b]) => a - b).map(([n, s]) =>
+    `  ${n}. opened ${s.open}, checks [${s.checks.join(' ')}]${s.nudges ? `, ${s.nudges} nudge${s.nudges > 1 ? 's' : ''}` : ''}, ${s.end ?? 'open'}`)
+  return [...rows, ...(stop ? ['  why it stopped: ' + stop] : [])].join('\n')
+}
