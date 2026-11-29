@@ -4,11 +4,12 @@
 // correctly indicated skill at the right moment in sequence 3) produces a trace that is evaluateable."
 // The pieces: steps.ts (pure: steps, prompts), triggers.ts (pure: the gate), run.ts (state, trace, staging).
 import type { Register } from 'claude-code'
-import { parseTriggers, gate, bashWrites, EDIT_TOOLS, IMAGE, type GateEvent, type Trigger } from './triggers'
+import { parseTriggers, type Trigger } from './triggers'
 import { parseStep, stepPrompt, failText, type Step, type Run } from './steps'
 import { home, load, change, trace, stage, open } from './run'
+import { registerGate } from './gate'
 
-const DONE = 'mcp__runbook__runbook_done', STOP = 'mcp__runbook__runbook_stop', NONE = 'mcp__runbook__runbook_no_new_items'
+const DONE = 'mcp__runbook__runbook_done', STOP = 'mcp__runbook__runbook_stop'
 type Input = Record<string, unknown>
 const str = (v: unknown) => (typeof v === 'string' ? v : '')
 
@@ -27,9 +28,12 @@ export const register: Register = (on) => {
       inputSchema: { type: 'object', properties: { why: { type: 'string' } }, required: ['why'] },
     })
     await $.tool.register({
-      name: 'runbook_no_new_items', isDeferred: false,
-      description: 'After a self-critique, say that it found nothing that is not already in your queue, with the reason. Use it only when that is true; it goes in the trace.',
-      inputSchema: { type: 'object', properties: { why: { type: 'string' } }, required: ['why'] },
+      name: 'runbook_critique', isDeferred: false,
+      description: 'Write your whole critique of the image you just looked at, as a critic from your field: every fault you can see, each specific and visible (what, where, what a professional piece does there). Recheck the open queue items this image touches. Each fault is queued for you, and a second critic\'s faults that you missed are queued too.',
+      inputSchema: { type: 'object', properties: {
+        faults: { type: 'array', items: { type: 'string' }, description: 'every fault you see, one per item, each worded as the fix' },
+        rechecked: { type: 'string', description: 'the open queue items this image touches, each with what you see now (still wrong, or looks fixed)' },
+      }, required: ['faults', 'rechecked'] },
     })
     return r
   })
@@ -121,63 +125,13 @@ export const register: Register = (on) => {
     })
   })
 
-  on('tool.run', { tool: NONE }, async ($, e) => change($, async run => {
-    if (!run) return { run: undefined, out: { result: 'No runbook is running.' } }
-    const g = gate(run.triggers, run.at + 1, run.pending, { kind: 'no-new-items' })
-    run.pending = g.pending
-    await trace($, run, { event: 'trigger.no-new-items', why: str((e as Input).why) })
-    return { run, out: { result: 'Noted: nothing new to queue from this critique. Go on with the item you are on.' } }
-  }))
-
   on('tool.run', { tool: STOP }, async ($, e) => change($, async run => {
     if (!run) return { run: undefined, out: { result: 'No runbook is running.' } }
     await trace($, run, { event: 'run.stop', why: str((e as Input).why) })
     return { run: null, out: { result: `Stopped ${run.name} at step ${run.at + 1}. Trace: ~/.local/state/runbook/${run.id}.jsonl` } }
   }))
 
-  // The trigger gate: the machine (triggers.ts) decides before a tool runs, and learns what happened after it.
-  on('tool.call', async ($, e, next) => {
-    if ((e as Input).agentId !== undefined) return next(e)
-    const run0 = await load($)
-    if (!run0?.triggers.length) return next(e)
-    const input = e as Input, tool = str(input.tool), cmd = str(input.command)
-    const writes = EDIT_TOOLS.has(tool) || (tool === 'Bash' && bashWrites(cmd))
-    const before = await change($, async run => {
-      if (!run) return { run: undefined, out: null }
-      const g = gate(run.triggers, run.at + 1, run.pending, { kind: 'call', tool, writes })
-      if (!g.decision.allow) await trace($, run, { event: 'trigger.hold', tool, reason: g.decision.reason })
-      return { run: undefined, out: g.decision.allow ? null : g.decision.reason }
-    })
-    if (before) return { deny: before }
-    const r = await next(e)
-    if (r.deny !== undefined) return r
-    const events: GateEvent[] = []
-    if (tool === 'Skill') events.push({ kind: 'skill', name: str(input.skill) })
-    if (tool === 'Read' && IMAGE.test(str(input.file_path))) {
-      const h = await $.process.run(['sha256sum', str(input.file_path)])
-      events.push({ kind: 'image', hash: h.exitCode === 0 ? h.stdout.split(' ')[0] : undefined })
-    }
-    else if (tool !== 'Read' && JSON.stringify(r.result ?? '').includes('"type":"image"')) events.push({ kind: 'image' })
-    if (tool === 'Bash') {
-      const stdout = str((r.result as Input | undefined)?.stdout)
-      if (/\bqueue\s+add\b/.test(cmd) && /\bq\d+\b/i.test(stdout)) events.push({ kind: 'queued' })
-      if (/\bqueue\s+(start|release)\b/.test(cmd) && !(r as Input).isError) events.push({ kind: 'next-item' })
-    }
-    if (!events.length) return r
-    const notes = await change($, async run => {
-      if (!run) return { run: undefined, out: [] as string[] }
-      const say: string[] = []
-      for (const ev of events) {
-        const g = gate(run.triggers, run.at + 1, run.pending, ev)
-        run.pending = g.pending
-        await trace($, run, { event: `trigger.${ev.kind}`, tool, fired: g.fired, pending: g.pending })
-        if (ev.kind === 'image' && g.fired) say.push(`Runbook trigger: you just looked at an image of your work. Call the Skill \`runbook:${g.fired}\` now, before anything else.`)
-        if ((ev.kind === 'queued' || ev.kind === 'next-item') && g.fired) say.push(`Runbook trigger: before you change the work for this item, call the Skill \`runbook:${g.fired}\` on the problem it solves.`)
-      }
-      return { run, out: say }
-    })
-    return notes.length ? { ...r, context: [...(r.context ?? []), ...notes] } : r
-  })
+  registerGate(on)
 
   // A turn that ends with a step still open gets a nudge back, at most 3 a step; none while its skills are on their
   // way, which ends when the turn carrying the step's text starts.
@@ -185,8 +139,12 @@ export const register: Register = (on) => {
     const r = await next(e)
     if (e.agentId !== undefined) return r
     await change($, async run => {
-      if (!run?.loading || !e.text.includes(`Step ${run.at + 1} of ${run.steps.length}`)) return { run: undefined, out: null }
-      run.loading = false
+      if (!run) return { run: undefined, out: null }
+      // A turn the runbook started (a step's opening or its own nudge) may be nudged when it ends; a turn someone else
+      // started (Mackenzie talking, a heartbeat) is theirs, and isn't.
+      const own = e.text.includes(`Step ${run.at + 1} of ${run.steps.length}`) || e.text.startsWith(`Runbook ${run.name}`)
+      if (run.loading && own) run.loading = false
+      run.ownTurn = own
       return { run, out: null }
     })
     return r
@@ -195,7 +153,7 @@ export const register: Register = (on) => {
     const r = await next(e)
     if ((e as Input).agentId !== undefined || e.reason !== 'answer') return r
     const nudge = await change($, async run => {
-      if (!run || run.loading || (run.nudges ?? 0) >= 3) return { run: undefined, out: null }
+      if (!run || run.loading || !run.ownTurn || (run.nudges ?? 0) >= 3) return { run: undefined, out: null }
       run.nudges = (run.nudges ?? 0) + 1
       await trace($, run, { event: 'nudge', n: run.nudges })
       return { run, out: `Runbook ${run.name}, step ${run.at + 1} of ${run.steps.length} (${run.steps[run.at]?.title ?? ''}) is still open. Finish it and call runbook_done with your evidence, or, if it can't honestly be done, call runbook_stop with the reason.` }

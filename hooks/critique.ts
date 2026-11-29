@@ -1,0 +1,61 @@
+// The critique, as a tool call, and a second critic who isn't the worker.
+// Maquette 11-29 13:26: with one `queue add` enough to pass the gate, the critic became a toll gate (9 items over 8
+// images: the one fault that justified the edit already chosen). Here the hold lifts on the whole critique, written
+// as a list, which this tool queues itself; and a fresh Haiku that sees only the image and the ask lists faults too.
+// The faults it found that the worker didn't are queued beside the worker's, and the trace keeps both lists.
+import type { EngineInterface } from 'claude-code'
+import type { Run } from './steps'
+
+type $ = EngineInterface
+const SCHEMA = JSON.stringify({ type: 'object', properties: { items: { type: 'array', items: { type: 'string' } } }, required: ['items'] })
+
+/** Pending critiques by image path: started when the image is seen, read when the worker writes its own. */
+const independent = new Map<string, Promise<string[]>>()
+
+export function startIndependent($: $, run: Run, image: string): void {
+  if (independent.has(image)) return
+  const prompt = `You are a senior art director at a top studio, and you did not make this. Read the image at ${image}. ` +
+    `It is the current state of: ${run.ask}. List every reason it is not yet professional quality: each one specific and ` +
+    `visible, where it is, and what a professional piece does there instead. No praise, no hedges.`
+  independent.set(image, $.process.run(['claude', '-p', '--settings', '{"disableAllHooks":true}', '--disable-slash-commands',
+    '--model', 'haiku', '--tools', 'Read', '--json-schema', SCHEMA, '--output-format', 'json', prompt], { timeoutMs: 180_000 })
+    .then(r => {
+      const d = JSON.parse(r.stdout) as { structured_output?: { items?: unknown }; total_cost_usd?: number }
+      const items = Array.isArray(d.structured_output?.items) ? d.structured_output.items.filter((x): x is string => typeof x === 'string') : []
+      return items
+    })
+    .catch(() => []))
+}
+
+/** The independent critic's faults the worker's list doesn't cover, judged by a second, text-only Haiku. */
+async function missed($: $, mine: string[], theirs: string[]): Promise<string[]> {
+  if (!theirs.length) return []
+  const r = await $.model.complete({ model: 'haiku', effort: 'low', timeoutMs: 60_000, prompt:
+    `List A is one critic's faults in an image; list B is another critic's. Return, as a JSON array of strings and nothing ` +
+    `else, the items of B whose fault no item of A names (same place and same problem). Copy them word for word.\n\n` +
+    `A:\n${mine.map((x, i) => `${i + 1}. ${x}`).join('\n') || '(none)'}\n\nB:\n${theirs.map((x, i) => `${i + 1}. ${x}`).join('\n')}` })
+  if (!r.isAnswered) return theirs
+  const m = r.text.match(/\[[\s\S]*\]/)
+  try { const xs = JSON.parse(m?.[0] ?? '[]') as unknown; return Array.isArray(xs) ? xs.filter((x): x is string => typeof x === 'string') : theirs } catch { return theirs }
+}
+
+async function queueAdd($: $, title: string, from: string): Promise<string | null> {
+  const r = await $.process.run(['queue', 'add', title, '--from', from])
+  return r.exitCode === 0 ? (r.stdout.match(/\bq\d+\b/i)?.[0] ?? null) : null
+}
+
+export type CritiqueResult = { queued: string[]; theirs: string[]; missed: string[]; text: string }
+
+/** Queue the worker's faults, wait for the independent critic, queue what it found that the worker missed. */
+export async function critique($: $, image: string | undefined, mine: string[], agent: string): Promise<CritiqueResult> {
+  const queued: string[] = []
+  for (const it of mine) { const q = await queueAdd($, it, agent); if (q) queued.push(q) }
+  const theirs = image ? await (independent.get(image) ?? Promise.resolve([])) : []
+  if (image) independent.delete(image)
+  const miss = await missed($, mine, theirs)
+  const extra: string[] = []
+  for (const it of miss) { const q = await queueAdd($, `${it} (second critic)`, 'critic'); if (q) extra.push(q) }
+  const text = `Queued your ${queued.length} (${queued.join(', ') || 'none'}).` +
+    (theirs.length ? ` A second critic listed ${theirs.length} faults; ${miss.length} weren't on your list and are queued as ${extra.join(', ') || 'none (queue add failed)'}:\n${miss.map(x => `- ${x}`).join('\n')}` : ' No second critique for this image.')
+  return { queued: [...queued, ...extra], theirs, missed: miss, text }
+}

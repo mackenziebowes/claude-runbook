@@ -5,19 +5,19 @@ const T: Trigger[] = parseTriggers(`
 [[trigger]]
 on = "image"
 skill = "self-critic"
-then = "queue-add"
+then = "critique"
 from_step = 2
 [[trigger]]
 on = "edit"   # comment
 skill = "the-ladder"
 `)
-const owed = (p: Pending) => !!(p.critic || p.queue || p.ladder)
+const owed = (p: Pending) => !!(p.critic || p.critique || p.ladder)
 const call = (tool: string, writes = false): GateEvent => ({ kind: 'call', tool, writes })
 const run = (step: number, evs: GateEvent[], p: Pending = {}) => evs.reduce((s, ev) => gate(T, step, s, ev).pending, p)
 
 test('parseTriggers reads both triggers, comments and defaults', () => {
   expect(T).toEqual([
-    { on: 'image', skill: 'self-critic', then: 'queue-add', fromStep: 2 },
+    { on: 'image', skill: 'self-critic', then: 'critique', fromStep: 2 },
     { on: 'edit', skill: 'the-ladder', then: undefined, fromStep: 1 },
   ])
   expect(parseTriggers('[[trigger]]\non = "bogus"\nskill = "x"')).toEqual([])
@@ -27,10 +27,10 @@ test('the whole loop: image, critic, queue, ladder, then writes are allowed', ()
   expect(p.critic).toBe('self-critic')
   expect(gate(T, 2, p, call('Bash')).decision.allow).toBe(false)
   p = run(2, [{ kind: 'skill', name: 'runbook:self-critic' }], p)
-  expect(p).toEqual({ critic: undefined, queue: true })
+  expect(p).toMatchObject({ critic: undefined, critique: true })
   expect(gate(T, 2, p, call('Edit', true)).decision.allow).toBe(false)
   expect(gate(T, 2, p, call('Bash', false)).decision.allow).toBe(true)
-  p = run(2, [{ kind: 'queued' }], p)
+  p = run(2, [{ kind: 'critiqued', queued: 2 }], p)
   expect(p.ladder).toBe('the-ladder')
   expect(gate(T, 2, p, call('Write', true)).decision.allow).toBe(false)
   p = run(2, [{ kind: 'skill', name: 'runbook:the-ladder' }], p)
@@ -59,21 +59,26 @@ test('bashWrites: real writes yes; quoted text, reads and thrown-away output no'
 })
 
 test('the same picture again does not re-arm the critic; a new one does', () => {
-  let p = run(2, [{ kind: 'image', hash: 'a' }, { kind: 'skill', name: 'runbook:self-critic' }, { kind: 'queued' }, { kind: 'skill', name: 'runbook:the-ladder' }])
+  let p = run(2, [{ kind: 'image', hash: 'a' }, { kind: 'skill', name: 'runbook:self-critic' }, { kind: 'critiqued', queued: 2 }, { kind: 'skill', name: 'runbook:the-ladder' }])
   expect(run(2, [{ kind: 'image', hash: 'a' }], p).critic).toBeUndefined()
   expect(run(2, [{ kind: 'image', hash: 'b' }], p).critic).toBe('self-critic')
 })
-test('a critique with nothing new clears the queue hold without arming a ladder', () => {
-  const p = run(2, [{ kind: 'image' }, { kind: 'skill', name: 'runbook:self-critic' }, { kind: 'no-new-items' }])
-  expect(p.queue).toBe(false)
+test('a critique that queued nothing clears the hold without arming a ladder', () => {
+  const p = run(2, [{ kind: 'image' }, { kind: 'skill', name: 'runbook:self-critic' }, { kind: 'critiqued', queued: 0 }])
+  expect(p.critique).toBe(false)
   expect(p.ladder).toBeUndefined()
+})
+test('a queue add in Bash is not a critique: only the critique lifts the hold', () => {
+  const p = run(2, [{ kind: 'image' }, { kind: 'skill', name: 'runbook:self-critic' }, { kind: 'next-item' }])
+  expect(p.critique).toBe(true)
+  expect(gate(T, 2, p, call('Edit', true)).decision.allow).toBe(false)
 })
 
 // Every reachable state, not a sample: breadth-first from nothing owed, over every event at every step, checking on
 // each state that (1) while anything is owed no write is allowed, and (2) the allowed moves alone clear it.
 test('every reachable state: owed means no writes, and there is always a way out', () => {
-  const evs: GateEvent[] = [{ kind: 'image' }, { kind: 'image', hash: 'a' }, { kind: 'image', hash: 'b' }, { kind: 'queued' },
-    { kind: 'next-item' }, { kind: 'no-new-items' }, { kind: 'skill', name: 'runbook:self-critic' }, { kind: 'skill', name: 'runbook:the-ladder' }, { kind: 'skill', name: 'nope' }]
+  const evs: GateEvent[] = [{ kind: 'image' }, { kind: 'image', hash: 'a' }, { kind: 'image', hash: 'b' }, { kind: 'critiqued', queued: 2 },
+    { kind: 'next-item' }, { kind: 'critiqued', queued: 0 }, { kind: 'skill', name: 'runbook:self-critic' }, { kind: 'skill', name: 'runbook:the-ladder' }, { kind: 'skill', name: 'nope' }]
   const writes = ['Edit', 'Write', 'Bash']
   let states = 0
   for (const step of [1, 2, 3]) {
@@ -86,8 +91,8 @@ test('every reachable state: owed means no writes, and there is always a way out
       if (owed(p)) for (const w of writes) if (gate(T, step, p, call(w, true)).decision.allow) throw new Error(`write allowed while owed: ${k} ${w}`)
       let q = p
       for (let n = 0; n < 3 && owed(q); n++) {
-        const ev: GateEvent = q.critic ? { kind: 'skill', name: `runbook:${q.critic}` } : q.queue ? { kind: 'queued' } : { kind: 'skill', name: `runbook:${q.ladder}` }
-        if (!gate(T, step, q, call(ev.kind === 'queued' ? 'Bash' : 'Skill')).decision.allow) throw new Error(`way out refused: ${k}`)
+        const ev: GateEvent = q.critic ? { kind: 'skill', name: `runbook:${q.critic}` } : q.critique ? { kind: 'critiqued', queued: 1 } : { kind: 'skill', name: `runbook:${q.ladder}` }
+        if (!gate(T, step, q, call(ev.kind === 'critiqued' ? 'mcp__runbook__runbook_critique' : 'Skill')).decision.allow) throw new Error(`way out refused: ${k}`)
         q = gate(T, step, q, ev).pending
       }
       if (owed(q)) throw new Error(`stuck: ${k}`)

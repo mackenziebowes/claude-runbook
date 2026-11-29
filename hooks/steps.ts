@@ -4,7 +4,7 @@ import type { Trigger, Pending } from './triggers'
 export type Step = { file: string; title: string; skills: string[]; check?: string; body: string }
 export type Run = {
   id: string; name: string; ask: string; dir: string; steps: Step[]; at: number; tries: number
-  loading?: boolean; nudges?: number; triggers: Trigger[]; pending: Pending
+  loading?: boolean; nudges?: number; ownTurn?: boolean; triggers: Trigger[]; pending: Pending
   /** the name each skill was staged under: steps' hidden copies and triggers' visible ones never share a name */
   staged: Record<string, string>
 }
