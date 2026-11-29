@@ -52,7 +52,9 @@ on = "edit"           # a new piece of work begins
 skill = "the-ladder"
 ```
 
-When the model looks at an image, it must call the critic skill before anything else, then write its whole critique with `runbook_critique`: every fault it can see, and the open items the image touches, rechecked. Each fault goes into its queue. At the same time a second critic, a fresh Haiku that sees only the image and the ask, writes its own list; the faults it found that the model missed are queued too. Edits wait until the critique is in. Each new piece of work loads `the-ladder` before the first edit. The same image twice doesn't re-arm the critic.
+`match` (optional) limits the critic to the images that judge the work, such as `match = "looks/*.png"` for renders in the product's own camera; other renders trigger nothing.
+
+When the model looks at such an image, it must call the critic skill before anything else. A second critic, a fresh Haiku that sees only the image and the ask, has already started; its list arrives with the skill. The model then writes the whole critique with `runbook_critique`, grouped by cause: what the work lacks, each cause with every fault it explains, and each of the second critic's faults placed under a cause or rejected with a reason. One item is queued per cause, so a fix that closes several faults is one item. Edits wait until the critique is in, and starting a cause's item (`queue start`) loads `the-ladder`. The same image twice doesn't re-arm the critic.
 
 `example/critic` shows it on a picture the model draws and improves.
 

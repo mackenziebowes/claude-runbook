@@ -3,7 +3,7 @@
 import type { On } from 'claude-code'
 import { gate, bashWrites, EDIT_TOOLS, IMAGE, type GateEvent } from './triggers'
 import { load, change, trace, cfg } from './run'
-import { startIndependent, critique } from './critique'
+import { startIndependent, critique, secondOpinion, opinionText, unplaced, type Cause, type Rejected } from './critique'
 
 const CRITIQUE = 'mcp__runbook__runbook_critique'
 type Input = Record<string, unknown>
@@ -12,15 +12,23 @@ const str = (v: unknown) => (typeof v === 'string' ? v : '')
 export function registerGate(on: On): void {
   on('tool.run', { tool: CRITIQUE }, async ($, e) => {
     const input = e as Input
-    const faults = Array.isArray(input.faults) ? input.faults.filter((x): x is string => typeof x === 'string' && x.trim() !== '') : []
+    const causes: Cause[] = (Array.isArray(input.causes) ? input.causes : []).flatMap((k: unknown) => {
+      const o = k as Input, same = str(o.same_as).trim(), faults = Array.isArray(o.faults) ? o.faults.filter((x): x is string => typeof x === 'string' && x.trim() !== '') : []
+      const critic = Array.isArray(o.critic) ? o.critic.filter((x): x is number => typeof x === 'number') : []
+      return str(o.cause).trim() ? [{ cause: str(o.cause).trim(), faults, critic, ...(same ? { same_as: same } : {}) }] : []
+    })
+    const rejected: Rejected[] = (Array.isArray(input.rejected) ? input.rejected : []).map((k: unknown) => ({ n: Number((k as Input).n), why: str((k as Input).why) }))
     const run = await load($)
-    const res = await critique($, await cfg($), run, faults)
+    const theirs = await secondOpinion(run?.pending.image, run?.pending.seen)
+    const gap = unplaced(theirs.seen ? theirs.items.length : 0, causes, rejected)
+    if (gap) return { result: gap, isError: true }
+    const res = await critique($, await cfg($), run, causes)
     return change($, async cur => {
       if (!cur) return { run: undefined, out: { result: res.text } }
       const g = gate(cur.triggers, cur.at + 1, cur.pending, { kind: 'critiqued', queued: res.queued.length })
       cur.pending = g.pending
-      await trace($, cur, { event: 'critique', image: run?.pending.image, mine: faults, rechecked: str(input.rechecked), theirs: res.theirs, missed: res.missed, critic: res.critic, queued: res.queued, fired: g.fired })
-      const ladder = g.fired ? `\n\nBefore you change the work for the top item, call the Skill \`runbook:${g.fired}\` on the problem it solves.` : ''
+      await trace($, cur, { event: 'critique', image: run?.pending.image, causes, rejected, rechecked: str(input.rechecked), theirs: theirs.items, critic: theirs.seen ? 'seen' : theirs.why, queued: res.queued, fired: g.fired })
+      const ladder = g.fired ? `\n\nBefore you change the work for the top cause, call the Skill \`runbook:${g.fired}\` on it. Fix several causes per look where you can, then look again.` : ''
       return { run: cur, out: { result: res.text + ladder } }
     })
   })
@@ -49,21 +57,23 @@ export function registerGate(on: On): void {
     }
     else if (tool !== 'Read' && JSON.stringify(r.result ?? '').includes('"type":"image"')) events.push({ kind: 'image' })
     if (tool === 'Bash') {
-      if (/\bqueue\s+(start|release)\b/.test(cmd) && !(r as Input).isError) events.push({ kind: 'next-item' })
+      if (/\bqueue\s+start\b/.test(cmd) && !(r as Input).isError) events.push({ kind: 'next-item' })
     }
     if (!events.length) return r
     const notes = await change($, async run => {
       if (!run) return { run: undefined, out: [] as string[] }
       const say: string[] = []
       for (const ev of events) {
+        const owedCritic = run.pending.critic
         const g = gate(run.triggers, run.at + 1, run.pending, ev)
         run.pending = g.pending
+        if (ev.kind === 'skill' && owedCritic && !g.pending.critic && g.pending.critique) say.push(opinionText(await secondOpinion(g.pending.image, g.pending.seen)))
         await trace($, run, { event: `trigger.${ev.kind}`, tool, fired: g.fired, pending: g.pending })
         if (ev.kind === 'image' && g.fired) {
-          if (ev.path) startIndependent($, run, ev.path)
+          if (ev.path) startIndependent($, run, ev.path, ev.hash ?? '')
           say.push(`Runbook trigger: you just looked at an image of your work. Call the Skill \`runbook:${g.fired}\` now, before anything else.`)
         }
-        if (ev.kind === 'next-item' && g.fired) say.push(`Runbook trigger: before you change the work for this item, call the Skill \`runbook:${g.fired}\` on the problem it solves.`)
+        if (ev.kind === 'next-item' && g.fired) say.push(`Runbook trigger: before you change the work for this cause, call the Skill \`runbook:${g.fired}\` on it.`)
       }
       return { run, out: say }
     })

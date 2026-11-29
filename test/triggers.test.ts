@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { gate, parseTriggers, bashWrites, type GateEvent, type Pending, type Trigger } from '../hooks/triggers'
+import { gate, parseTriggers, bashWrites, matches, type GateEvent, type Pending, type Trigger } from '../hooks/triggers'
 
 const T: Trigger[] = parseTriggers(`
 [[trigger]]
@@ -101,4 +101,18 @@ test('every reachable state: owed means no writes, and there is always a way out
   }
   expect(states).toBeGreaterThan(0)
   console.log(`gate: ${states} reachable states checked across steps 1-3`)
+})
+
+test('match: only looks whose path ends with the glob fire the critic', () => {
+  const L = parseTriggers('[[trigger]]\non = "image"\nskill = "self-critic"\nthen = "critique"\nmatch = "looks/*.png"\n')
+  expect(L[0]!.match).toBe('looks/*.png')
+  expect(gate(L, 1, {}, { kind: 'image', path: '/w/hair/looks/r3.png' }).fired).toBe('self-critic')
+  expect(gate(L, 1, {}, { kind: 'image', path: '/w/hair/debug/r3.png' }).fired).toBeUndefined()
+  expect(gate(L, 1, {}, { kind: 'image', path: '/w/hair/looks/a/r3.png' }).fired).toBeUndefined()
+  expect(gate(L, 1, {}, { kind: 'image' }).fired).toBeUndefined()
+})
+test('matches: ** crosses folders, no glob matches all', () => {
+  expect(matches('looks/**/*.png', '/w/looks/a/b.png')).toBe(true)
+  expect(matches(undefined, '/anything.jpg')).toBe(true)
+  expect(matches('*.png', '/w/x.jpg')).toBe(false)
 })

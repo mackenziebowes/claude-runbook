@@ -5,20 +5,21 @@
 //   skill = "self-critic"
 //   then = "critique"     # after the skill, writes wait for the full critique (runbook_critique)
 //   from_step = 4         # active from this step on (default 1)
+//   match = "looks/*.png" # only images whose path ends with this glob: the looks that judge the work
 //   [[trigger]]
 //   on = "edit"           # a new queue item begins (a critique queued items, or queue start/release)
 //   skill = "the-ladder"
 // The gate below is the whole state machine, pure, so every transition is tested (triggers.test.ts).
 
-export type Trigger = { on: 'image' | 'edit'; skill: string; then?: 'critique'; fromStep: number }
+export type Trigger = { on: 'image' | 'edit'; skill: string; then?: 'critique'; fromStep: number; match?: string }
 /** What the agent still owes: the skill to call after an image, the written critique after it, the ladder before writing.
  *  seen: the last image's hash; image: its path, for the independent critic. */
 export type Pending = { critic?: string; critique?: boolean; ladder?: string; seen?: string; image?: string }
 export type GateEvent =
   | { kind: 'image'; hash?: string; path?: string } // an image of the work was seen (hash: its content, when known)
   | { kind: 'skill'; name: string }          // a Skill call succeeded
-  | { kind: 'critiqued'; queued: number }   // runbook_critique took the full critique and queued its items
-  | { kind: 'next-item' }                    // `queue start` or `queue release` succeeded
+  | { kind: 'critiqued'; queued: number }   // runbook_critique took the whole critique and queued its causes
+  | { kind: 'next-item' }                    // `queue start` succeeded: work on an item begins
   | { kind: 'call'; tool: string; writes: boolean } // a tool is about to run
 export type Decision = { allow: true } | { allow: false; reason: string }
 export type GateResult = { pending: Pending; decision: Decision; fired?: string }
@@ -28,7 +29,7 @@ export function parseTriggers(text: string): Trigger[] {
   let cur: Record<string, string> | null = null
   const flush = () => {
     if (cur && (cur.on === 'image' || cur.on === 'edit') && cur.skill)
-      out.push({ on: cur.on, skill: cur.skill, then: cur.then === 'critique' ? 'critique' : undefined, fromStep: Math.max(1, Number(cur.from_step ?? 1) || 1) })
+      out.push({ on: cur.on, skill: cur.skill, then: cur.then === 'critique' ? 'critique' : undefined, fromStep: Math.max(1, Number(cur.from_step ?? 1) || 1), ...(cur.match ? { match: cur.match } : {}) })
     cur = null
   }
   for (const raw of text.split('\n')) {
@@ -57,12 +58,20 @@ export function bashWrites(cmd: string): boolean {
 
 const active = (ts: Trigger[], on: Trigger['on'], step: number) => ts.find(t => t.on === on && step >= t.fromStep)
 
+/** True when the path ends with the glob (* within a folder, ** across folders). No glob matches every path. */
+export function matches(glob: string | undefined, path: string | undefined): boolean {
+  if (!glob) return true
+  if (!path) return false
+  const re = glob.split('**').map(part => part.split('*').map(x => x.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('[^/]*')).join('.*')
+  return new RegExp(`(^|/)${re}$`).test(path)
+}
+
 export function gate(triggers: Trigger[], step: number, p: Pending, ev: GateEvent): GateResult {
   const allow: Decision = { allow: true }
   switch (ev.kind) {
     case 'image': {
       const t = active(triggers, 'image', step)
-      if (!t || (ev.hash && ev.hash === p.seen)) return { pending: p, decision: allow }   // the same picture again isn't new work to critique
+      if (!t || !matches(t.match, ev.path) || (ev.hash && ev.hash === p.seen)) return { pending: p, decision: allow }   // the same picture again isn't new work to critique
       return { pending: { ...p, critic: t.skill, seen: ev.hash ?? p.seen, image: ev.path ?? p.image }, decision: allow, fired: t.skill }
     }
     case 'skill': {

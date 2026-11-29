@@ -29,11 +29,12 @@ export const register: Register = (on) => {
     })
     await $.tool.register({
       name: 'runbook_critique', isDeferred: false,
-      description: 'Write your whole critique of the image you just looked at, as a critic from your field: every fault you can see, each specific and visible (what, where, what a professional piece does there). Recheck the open queue items this image touches. Each fault is queued for you, and a second critic\'s faults that you missed are queued too.',
+      description: 'Write your whole critique of the look you just saw, as a critic from your field, grouped by cause: each cause is what the work lacks that the real craft has, with every visible fault it explains. Place each of the second critic\'s faults under a cause, or reject it with your reason. Recheck the open items this look touches. One item is queued per cause.',
       inputSchema: { type: 'object', properties: {
-        faults: { type: 'array', items: { type: 'string' }, description: 'every fault you see, one per item, each worded as the fix' },
-        rechecked: { type: 'string', description: 'the open queue items this image touches, each with what you see now (still wrong, or looks fixed)' },
-      }, required: ['faults', 'rechecked'] },
+        causes: { type: 'array', items: { type: 'object', properties: { cause: { type: 'string' }, faults: { type: 'array', items: { type: 'string' } }, same_as: { type: 'string', description: 'the open queue item this cause already is, if any; it is not queued again' }, critic: { type: 'array', items: { type: 'number' }, description: 'the numbers of the second critic\'s faults this cause explains' } }, required: ['cause', 'faults'] } },
+        rejected: { type: 'array', items: { type: 'object', properties: { n: { type: 'number' }, why: { type: 'string' } }, required: ['n', 'why'] }, description: 'the second critic\'s faults you reject, by number, each with your reason' },
+        rechecked: { type: 'string', description: 'the open items this look touches, each with what you see now' },
+      }, required: ['causes', 'rejected', 'rechecked'] },
     })
     return r
   })
