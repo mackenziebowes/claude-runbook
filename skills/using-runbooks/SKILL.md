@@ -88,8 +88,8 @@ skill = "the-ladder"
 ## 6. Answering a trigger as the worker
 
 When you look at a matching image:
-1. **Call the critic skill first.** Until you do, every tool except Skill and the runbook tools is held. Its result carries a second critic's numbered list: a fresh Haiku that saw only the image and the ask.
-2. **Write the critique with `runbook_critique`, grouped by cause.** A cause is what the work lacks that the real craft has, with every visible fault it explains. Put each of the second critic's numbers under a cause (`critic: [2, 5]`) or reject it by number with your reason (`rejected: [{n: 3, why: "..."}]`). It is sometimes wrong, so reject freely, but with a reason. The tool refuses a critique that leaves a number out.
+1. **Call the critic skill first.** Until you do, every tool except Skill and the runbook tools is held. A second critic, a fresh Haiku that saw only the image and the ask, has already started; its numbered list comes back to you in the message that holds your next edit, and in any refusal from `runbook_critique`. It's also in the trace as `critic.list`.
+2. **Write the critique with `runbook_critique`, grouped by cause.** A cause is what the work lacks that the real craft has, with every visible fault it explains. To find one, ask of each cluster of faults: which step of the real craft would make these impossible? Name it in the craft's own words. A cause that explains one fault is a symptom. Put each of the second critic's numbers under a cause (`critic: [2, 5]`) or reject it by number with your reason (`rejected: [{n: 3, why: "..."}]`). It is sometimes wrong, so reject freely, but with a reason. The tool refuses a critique that leaves a number out.
 3. **A cause already open from an earlier look** gets `same_as: "q12"`, so it isn't queued twice.
 4. **One item is queued per cause.** Edits are held until the critique is in. When you start a cause's item (`queue start`), the ladder skill loads before your first edit.
 5. **Fix several causes per look where you can, then look again.** The same image twice doesn't re-arm the critic.
