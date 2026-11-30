@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# plants <runbook-dir> <plants-file> <scratch-dir>: prove each step's check catches the fault it exists for. The
+# plants file holds lines `N<TAB>shell`; for each, the scratch dir (the run's outputs) is copied aside, the shell
+# breaks something in it, step N's check runs and must fail, then the scratch dir is put back. A check that still
+# passes with its plant in doesn't hold anything. Exit 0 only when every plant made its check fail.
+set -u
+R=$1; F=$2; S=$(readlink -f "$3"); bad=0; n=0
+case "$S/" in "$HOME/.cache/"?*/) ;; *) echo "plants: the scratch dir must be under ~/.cache (it is cleared and restored): $S"; exit 2;; esac
+step() { ls "$R"/[0-9]*.md | sed -n "${1}p"; }
+while IFS=$'\t' read -r k cmd; do
+  [ -z "${k// }" ] || [ "${k:0:1}" = "#" ] && continue
+  f=$(step "$k"); [ -n "$f" ] || { echo "plants: no step $k in $R"; bad=1; continue; }
+  chk=$(sed -n '/^---$/,/^---$/s/^check: //p' "$f"); [ -n "$chk" ] || { echo "plants: step $k has no check"; bad=1; continue; }
+  n=$((n+1)); keep=$(mktemp -d -p ~/.cache plants.XXXX); cp -a "$S/." "$keep/"
+  (cd "$S" && bash -c "$cmd") >/dev/null 2>&1
+  if bash -c "$chk" >/dev/null 2>&1; then echo "plants: step $k's check PASSED with its plant in: $cmd"; bad=1; else echo "plants: step $k caught: $cmd"; fi
+  find "$S" -mindepth 1 -delete; cp -a "$keep/." "$S/"; find "$keep" -mindepth 1 -delete; rmdir "$keep"
+done < "$F"
+[ $n -gt 0 ] || { echo "plants: no plants in $F"; exit 1; }
+exit $bad
