@@ -21,6 +21,9 @@ export function registerGate(on: On): void {
     const unfixed = (Array.isArray(input.unfixed) ? input.unfixed : []).filter((x): x is string => typeof x === 'string' && x.trim() !== '')
     const rejected: Rejected[] = (Array.isArray(input.rejected) ? input.rejected : []).map((k: unknown) => ({ n: Number((k as Input).n), why: str((k as Input).why) }))
     const run = await load($)
+    // optional in the schema; a runbook with an "unfixed" trigger needs it on every critique (Harbor 17:20)
+    if (run?.triggers.some(t => t.on === 'unfixed') && !Array.isArray(input.unfixed))
+      return { result: 'This runbook digs when a fix didn\'t hold: add `unfixed`, every item you changed the work for since the last look that this look shows is still not fixed ([] when each held), then call runbook_critique again.', isError: true }
     const theirs = await secondOpinion(run?.pending.image, run?.pending.seen)
     const gap = unplaced(theirs.seen ? theirs.items.length : 0, causes, rejected)
     if (gap) return { result: `${gap}\n\n${opinionText(theirs)}`, isError: true }

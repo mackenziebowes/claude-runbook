@@ -41,8 +41,8 @@ export const register: Register = (on) => {
         causes: { type: 'array', items: { type: 'object', properties: { cause: { type: 'string' }, faults: { type: 'array', items: { type: 'string' } }, same_as: { type: 'string', description: 'the open queue item this cause already is, if any; it is not queued again' }, critic: { type: 'array', items: { type: 'number' }, description: 'the numbers of the second critic\'s faults this cause explains' } }, required: ['cause', 'faults'] } },
         rejected: { type: 'array', items: { type: 'object', properties: { n: { type: 'number' }, why: { type: 'string' } }, required: ['n', 'why'] }, description: 'the second critic\'s faults you reject, by number, each with your reason' },
         rechecked: { type: 'string', description: 'the open items this look touches, each with what you see now' },
-        unfixed: { type: 'array', items: { type: 'string' }, description: 'every item you changed the work for since the last look that this look shows is still not fixed (its id and what you see); [] when each held' },
-      }, required: ['causes', 'rejected', 'rechecked', 'unfixed'] },
+        unfixed: { type: 'array', items: { type: 'string' }, description: 'every item you changed the work for since the last look that this look shows is still not fixed (its id and what you see); [] when each held. Required when the runbook has an "unfixed" trigger' },
+      }, required: ['causes', 'rejected', 'rechecked'] },
     })
     return r
   })
