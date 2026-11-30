@@ -1,6 +1,6 @@
 {
   "name": "runbook",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "description": "Walk Claude through a task step by step: each step loads its skills, ends on its check, and leaves a trace",
   "license": "MIT",
   "author": {
