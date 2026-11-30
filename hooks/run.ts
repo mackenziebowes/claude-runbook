@@ -26,9 +26,11 @@ export async function cfg($: $): Promise<Config> {
 let cachedKey: string | undefined
 let hasRun: boolean | undefined
 async function key($: $): Promise<string> {
+  // Each session's run lives under its own id. There is no shared fallback: a shared key let one session's
+  // /runbook stop end another session's run (11-29 18:13, Maquette's stop ended Harbor's make-a-post run).
   if (cachedKey) return cachedKey
-  try { const env = await $.process.hookEnv(); if (env.CLAUDE_CODE_SESSION_ID) return (cachedKey = `run:${env.CLAUDE_CODE_SESSION_ID}`) } catch { /* below */ }
-  return 'run'
+  const id = await $.session.id()
+  return (cachedKey = `run:${id}`)
 }
 export async function load($: $): Promise<Run | null> {
   const run = ((await $.store.get(await key($))) ?? null) as Run | null
