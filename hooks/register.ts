@@ -63,7 +63,7 @@ export const register: Register = (on) => {
     }
     if (verb === 'stop') {
       return change($, async run => {
-        if (run) await trace($, run, { event: 'run.stop', why: 'stopped by /runbook stop' })
+        if (run) await trace($, run, { event: 'run.stop', why: `stopped by /runbook stop${rest.length ? `: ${rest.join(' ')}` : ' (no reason given)'}`, by: 'hand' })
         return { run: run ? null : undefined, out: { text: run ? `Stopped ${run.name} at step ${run.at + 1}. Trace: ~/.local/state/runbook/${run.id}.jsonl` : 'No runbook running.' } }
       })
     }
