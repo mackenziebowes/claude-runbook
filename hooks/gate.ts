@@ -18,6 +18,7 @@ export function registerGate(on: On): void {
       const critic = Array.isArray(o.critic) ? o.critic.filter((x): x is number => typeof x === 'number') : []
       return str(o.cause).trim() ? [{ cause: str(o.cause).trim(), faults, critic, ...(same ? { same_as: same } : {}) }] : []
     })
+    const unfixed = (Array.isArray(input.unfixed) ? input.unfixed : []).filter((x): x is string => typeof x === 'string' && x.trim() !== '')
     const rejected: Rejected[] = (Array.isArray(input.rejected) ? input.rejected : []).map((k: unknown) => ({ n: Number((k as Input).n), why: str((k as Input).why) }))
     const run = await load($)
     const theirs = await secondOpinion(run?.pending.image, run?.pending.seen)
@@ -26,10 +27,10 @@ export function registerGate(on: On): void {
     const res = await critique($, await cfg($), run, causes)
     return change($, async cur => {
       if (!cur) return { run: undefined, out: { result: res.text } }
-      const g = gate(cur.triggers, cur.at + 1, cur.pending, { kind: 'critiqued', queued: res.queued.length })
+      const g = gate(cur.triggers, cur.at + 1, cur.pending, { kind: 'critiqued', queued: res.queued.length, unfixed: unfixed.length })
       cur.pending = g.pending
-      await trace($, cur, { event: 'critique', image: run?.pending.image, causes, rejected, rechecked: str(input.rechecked), theirs: theirs.items, critic: theirs.seen ? 'seen' : theirs.why, queued: res.queued, fired: g.fired })
-      const ladder = g.fired ? `\n\nBefore you change the work for the top cause, call the Skill \`runbook:${g.fired}\` on it. Fix several causes per look where you can, then look again.` : ''
+      await trace($, cur, { event: 'critique', image: run?.pending.image, causes, rejected, rechecked: str(input.rechecked), unfixed, theirs: theirs.items, critic: theirs.seen ? 'seen' : theirs.why, queued: res.queued, fired: g.fired })
+      const ladder = g.pending.dig ? `\n\nNot fixed: ${unfixed.join('; ')}. Before you change the work, call the Skill \`${g.pending.dig}\`: the belief behind that fix is false.` : g.fired ? `\n\nBefore you change the work for the top cause, call the Skill \`runbook:${g.fired}\` on it. Fix several causes per look where you can, then look again.` : ''
       return { run: cur, out: { result: res.text + ladder } }
     })
   })

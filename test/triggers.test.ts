@@ -129,3 +129,36 @@ test('matches: ** crosses folders, no glob matches all', () => {
   expect(matches(undefined, '/anything.jpg')).toBe(true)
   expect(matches('*.png', '/w/x.jpg')).toBe(false)
 })
+
+// A look shows that something worked on isn't fixed: dig for the false belief before the next edit (Mackenzie
+// 2026-11-29 17:03: "as soon as you try to fix something, look, realize it's not fixed, you gotta do dig apc immediately")
+const TD: Trigger[] = parseTriggers(`
+[[trigger]]
+on = "image"
+skill = "self-critic"
+then = "critique"
+[[trigger]]
+on = "edit"
+skill = "the-ladder"
+[[trigger]]
+on = "unfixed"
+skill = "dig-apc"
+`)
+test('an unfixed recheck owes the dig before any write, and the dig comes before the ladder', () => {
+  let p = [{ kind: 'image' }, { kind: 'skill', name: 'runbook:self-critic' }, { kind: 'critiqued', queued: 1, unfixed: 1 }]
+    .reduce((s, ev) => gate(TD, 1, s, ev as GateEvent).pending, {} as Pending)
+  expect(p.dig).toBe('dig-apc')
+  const held = gate(TD, 1, p, call('Edit', true))
+  expect(held.decision.allow).toBe(false)
+  expect(held.decision.allow === false && held.decision.reason).toContain('dig-apc')
+  expect(gate(TD, 1, p, call('Read')).decision.allow).toBe(true)   // reading to dig is allowed
+  p = gate(TD, 1, p, { kind: 'skill', name: 'dig-apc' }).pending
+  expect(p.dig).toBeUndefined()
+  const ladder = gate(TD, 1, p, call('Edit', true))
+  expect(ladder.decision.allow === false && ladder.decision.reason).toContain('the-ladder')
+})
+test('everything rechecked held: no dig owed; and a runbook without the trigger never owes one', () => {
+  const ok = gate(TD, 1, { critique: true }, { kind: 'critiqued', queued: 0, unfixed: 0 }).pending
+  expect(ok.dig).toBeUndefined()
+  expect(gate(T, 1, { critique: true }, { kind: 'critiqued', queued: 0, unfixed: 2 }).pending.dig).toBeUndefined()
+})

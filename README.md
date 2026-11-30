@@ -50,6 +50,10 @@ from_step = 2
 [[trigger]]
 on = "edit"           # a new piece of work begins
 skill = "the-ladder"
+
+[[trigger]]
+on = "unfixed"        # the critique says an item worked on since the last look is still not fixed
+skill = "dig-apc"     # owed before the next write: find the false belief, don't push harder on it
 ```
 
 `match` (optional) limits the critic to the images that judge the work, such as `match = "looks/*.png"` for renders in the product's own camera; other renders trigger nothing.
