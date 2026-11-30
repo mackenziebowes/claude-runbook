@@ -10,7 +10,7 @@ step() { ls "$R"/[0-9]*.md | sed -n "${1}p"; }
 while IFS=$'\t' read -r k cmd; do
   [ -z "${k// }" ] || [ "${k:0:1}" = "#" ] && continue
   f=$(step "$k"); [ -n "$f" ] || { echo "plants: no step $k in $R"; bad=1; continue; }
-  chk=$(sed -n '/^---$/,/^---$/s/^check: //p' "$f"); [ -n "$chk" ] || { echo "plants: step $k has no check"; bad=1; continue; }
+  chk=$(awk 'NR==1 && /^---$/ {h=1; next} h && /^---[ \t]*$/ {exit} h && /^check: / {sub(/^check: /,""); print}' "$f"); [ -n "$chk" ] || { echo "plants: step $k has no check"; bad=1; continue; }
   n=$((n+1)); keep=$(mktemp -d -p ~/.cache plants.XXXX); cp -a "$S/." "$keep/"
   (cd "$S" && bash -c "$cmd") >/dev/null 2>&1
   if bash -c "$chk" >/dev/null 2>&1; then echo "plants: step $k's check PASSED with its plant in: $cmd"; bad=1; else echo "plants: step $k caught: $cmd"; fi
