@@ -12,7 +12,7 @@ export const MAX_TRIES = 3
 
 export function parseStep(file: string, text: string): Step {
   let body = text, skills: string[] = [], check: string | undefined
-  const m = text.match(/^---\n([\s\S]*?)\n?---\n?/)
+  const m = text.match(/^---\n(?:([\s\S]*?)\n)?---[ \t]*(?:\n|$)/)   // the closing fence is a line of its own: a check may hold '---'
   if (m) {
     body = text.slice(m[0].length)
     for (const line of (m[1] ?? '').split('\n')) {

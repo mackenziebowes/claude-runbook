@@ -23,3 +23,10 @@ test('the last allowed failure points at runbook_stop and forbids gaming the che
   expect(last).toContain('runbook_stop')
   expect(last).toContain("Don't make the check pass")
 })
+
+test('a check that holds --- keeps all of it (the closing fence is its own line)', () => {
+  const check = "for n in $(sed -n '/^---$/,/^---$/!p' post.md); do echo $n; done"
+  const s = parseStep('04-claims.md', `---\nskills: [claims]\ncheck: ${check}\n---\n# Check it\n`)
+  expect(s.check).toBe(check)
+  expect(s.title).toBe('Check it')
+})
