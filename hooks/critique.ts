@@ -7,18 +7,28 @@
 import type { EngineInterface } from 'claude-code'
 import type { Run } from './steps'
 import { queueArgs, type Config } from './config'
-import { trace } from './run'
+import { trace, home } from './run'
 
 type $ = EngineInterface
 const SCHEMA = JSON.stringify({ type: 'object', properties: { saw_image: { type: 'boolean', description: 'true only if you read the image and can see it' }, items: { type: 'array', items: { type: 'string' } } }, required: ['saw_image', 'items'] })
 export type Critic = { items: string[]; seen: boolean; why: string }
 
-/** Pending critiques by image content (path and hash): a new render at the same path is a new look. */
-const independent = new Map<string, Promise<Critic>>()
+/** Asks a fresh Haiku about one image and prints its reply. The reply is kept in a file under a lock, so whoever comes
+ *  second (a worker's critique, or a fresh copy of this module) waits for the first and reads the same words. A critic
+ *  that didn't see the image gets one more try. */
+export const ASK = `
+f="$1"; shift
+mkdir -p "\${f%/*}"
+exec 9>"$f.lock"; flock 9
+if [ ! -s "$f" ]; then
+  for try in 1 2; do timeout 85 "$@" > "$f.part" 2>/dev/null 9>&-; grep -Eq 'saw_image[^a-z]+true' "$f.part" && break; done
+  mv "$f.part" "$f"
+fi
+cat "$f"`
 
-export function startIndependent($: $, run: Run, image: string, hash: string): void {
-  const key = `${image}#${hash}`
-  if (independent.has(key)) return
+// The wait must be an engine call. A hook has about 15 s of its own time and a $ call in flight doesn't count, but a
+// promise kept from another hook does: awaiting one here got the whole plugin unloaded, 5 times on 2026-11-29.
+async function ask($: $, run: Run, image: string, hash: string): Promise<Critic> {
   const prompt = `You are a senior art director at a top studio, and you did not make this. Read the image at ${image}. ` +
     `It is the current state of: ${run.ask}. List every reason it is not yet professional quality: each one specific and ` +
     `visible, where it is, and what a professional piece does there instead. No praise, no hedges. If you could not read ` +
@@ -26,12 +36,17 @@ export function startIndependent($: $, run: Run, image: string, hash: string): v
   // The critic reads the image's folder and nothing else; without --add-dir a headless session is refused the Read and
   // answers with the refusal, which must never be queued as faults (it was, on every run before 11-29 14:17).
   const dir = image.replace(/\/[^/]*$/, '') || '/'
-  const ask = () => $.process.run(['claude', '-p', '--settings', '{"disableAllHooks":true}', '--disable-slash-commands',
+  const file = `${await home($)}/.local/state/runbook/critics/${run.id}-${hash || 'nohash'}.json`
+  const r = await $.process.run(['bash', '-c', ASK, '_', file, 'claude', '-p', '--settings', '{"disableAllHooks":true}', '--disable-slash-commands',
     '--model', 'haiku', '--tools', 'Read', '--allowedTools', 'Read', '--add-dir', dir, '--json-schema', SCHEMA,
-    '--output-format', 'json', prompt], { timeoutMs: 180_000 }).then(r => parseCritic(r.stdout))
-  // A critic that didn't see the image gets one more try: on 11-29 one look came back unseen with no reason.
-  independent.set(key, ask().then(c => (c.seen ? c : ask())).catch((): Critic => ({ items: [], seen: false, why: 'the critic did not run' }))
-    .then(async c => { await trace($, run, { event: 'critic.list', image, seen: c.seen, why: c.why || undefined, items: c.items }); return c }))
+    '--output-format', 'json', prompt], { timeoutMs: 180_000 })
+  return parseCritic(r.stdout)
+}
+
+/** Start the second critic as soon as the image is seen, without waiting for it. */
+export function startIndependent($: $, run: Run, image: string, hash: string): void {
+  void ask($, run, image, hash).catch((): Critic => ({ items: [], seen: false, why: 'the critic did not run' }))
+    .then(c => trace($, run, { event: 'critic.list', image, seen: c.seen, why: c.why || undefined, items: c.items }))
 }
 
 /** The critic's reply: its items when it saw the image; nothing, with the reason, when it didn't. Pure. */
@@ -44,10 +59,10 @@ export function parseCritic(stdout: string): Critic {
   return { items, seen: true, why: '' }
 }
 
-/** The second critic's reply for this image, when it has come (it started when the image was seen). */
-export async function secondOpinion(image: string | undefined, hash: string | undefined): Promise<Critic> {
-  if (!image) return { items: [], seen: false, why: 'no image path' }
-  return (await independent.get(`${image}#${hash ?? ''}`)) ?? { items: [], seen: false, why: 'no critique started for this image' }
+/** The second critic's reply for this image, waiting for it if it's still looking. */
+export async function secondOpinion($: $, run: Run | null, image: string | undefined, hash: string | undefined): Promise<Critic> {
+  if (!run || !image) return { items: [], seen: false, why: 'no image path' }
+  return ask($, run, image, hash ?? '').catch((): Critic => ({ items: [], seen: false, why: 'the critic did not run' }))
 }
 
 /** The text that arrives with the critic skill: the second critic's list, to place or reject. */
@@ -63,8 +78,9 @@ export function opinionText(got: Critic): string {
 /** One item into the queue: RUNBOOK_QUEUE's command, or with none set, a line in the run's todo file. */
 async function queueAdd($: $, c: Config, run: Run | null, title: string, from: string): Promise<string | null> {
   if (c.queue) {
-    const r = await $.process.run(queueArgs(c.queue, title, from))
-    return r.exitCode === 0 ? (r.stdout.match(/\bq\d+\b/i)?.[0] ?? 'queued') : null
+    // A queue that fails or hangs costs its item number, never the critique: the item goes in the todo file instead.
+    const r = await $.process.run(queueArgs(c.queue, title, from), { timeoutMs: 20_000 }).catch(() => null)
+    if (r?.exitCode === 0) return r.stdout.match(/\bq\d+\b/i)?.[0] ?? 'queued'
   }
   const h = String(await $.env.get('HOME'))
   const r = await $.process.run(['sh', '-c', 'mkdir -p "$1" && printf -- "- [ ] %s (%s)\\n" "$3" "$4" >> "$1/$2.todo.md"', '_', `${h}/.local/state/runbook`, run?.id ?? 'no-run', title, from])
@@ -94,7 +110,7 @@ export async function critique($: $, c: Config, run: Run | null, causes: Cause[]
     const q = await queueAdd($, c, run, `${k.cause} (fixes: ${k.faults.join('; ')})`, c.agent)
     if (q) queued.push(q)
   }
-  const where = c.queue ? '' : ` in ~/.local/state/runbook/${run?.id ?? 'no-run'}.todo.md`
+  const where = !queued.includes('todo') ? '' : ` in ~/.local/state/runbook/${run?.id ?? 'no-run'}.todo.md`
   const faults = causes.reduce((n, k) => n + k.faults.length, 0)
   return { queued, text: `Queued ${queued.length} causes${where} (${queued.join(', ') || 'none'}), covering ${faults} faults${open.length ? `; ${open.length} still open (${open.join(', ')}), not queued again` : ''}.` }
 }

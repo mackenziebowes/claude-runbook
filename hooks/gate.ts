@@ -4,6 +4,7 @@ import type { On } from 'claude-code'
 import { gate, bashWrites, EDIT_TOOLS, IMAGE, type GateEvent } from './triggers'
 import { load, change, trace, cfg, mayHaveRun } from './run'
 import { imagesIn } from './images'
+import type { Run } from './steps'
 import { startIndependent, critique, secondOpinion, opinionText, unplaced, type Cause, type Rejected } from './critique'
 
 const CRITIQUE = 'mcp__runbook__runbook_critique'
@@ -24,7 +25,7 @@ export function registerGate(on: On): void {
     // optional in the schema; a runbook with an "unfixed" trigger needs it on every critique (Harbor 17:20)
     if (run?.triggers.some(t => t.on === 'unfixed') && !Array.isArray(input.unfixed))
       return { result: 'This runbook digs when a fix didn\'t hold: add `unfixed`, every item you changed the work for since the last look that this look shows is still not fixed ([] when each held), then call runbook_critique again.', isError: true }
-    const theirs = await secondOpinion(run?.pending.image, run?.pending.seen)
+    const theirs = await secondOpinion($, run, run?.pending.image, run?.pending.seen)
     const gap = unplaced(theirs.seen ? theirs.items.length : 0, causes, rejected)
     if (gap) return { result: `${gap}\n\n${opinionText(theirs)}`, isError: true }
     const res = await critique($, await cfg($), run, causes)
@@ -55,8 +56,8 @@ export function registerGate(on: On): void {
     if (before) {
       // While the critique is owed, the hold carries the second critic's list, so it's in front of the worker whatever
       // else arrived (a Skill result's extra context didn't reach Maquette, 11-29 14:43).
-      const p = (await load($))?.pending
-      return { deny: p?.critique ? `${before}\n\n${opinionText(await secondOpinion(p.image, p.seen))}` : before }
+      const run = await load($), p = run?.pending
+      return { deny: p?.critique ? `${before}\n\n${opinionText(await secondOpinion($, run, p.image, p.seen))}` : before }
     }
     const r = await next(e)
     if (r.deny !== undefined) return r
@@ -71,14 +72,15 @@ export function registerGate(on: On): void {
       if (/\bqueue\s+start\b/.test(cmd) && !(r as Input).isError) events.push({ kind: 'next-item' })
     }
     if (!events.length) return r
-    const notes = await change($, async run => {
-      if (!run) return { run: undefined, out: [] as string[] }
+    const { say: notes, asked } = await change($, async run => {
       const say: string[] = []
+      let asked: Run | null = null
+      if (!run) return { run: undefined, out: { say, asked } }
       for (const ev of events) {
         const owedCritic = run.pending.critic
         const g = gate(run.triggers, run.at + 1, run.pending, ev)
         run.pending = g.pending
-        if (ev.kind === 'skill' && owedCritic && !g.pending.critic && g.pending.critique) say.push(opinionText(await secondOpinion(g.pending.image, g.pending.seen)))
+        if (ev.kind === 'skill' && owedCritic && !g.pending.critic && g.pending.critique) asked = { ...run }
         await trace($, run, { event: `trigger.${ev.kind}`, tool, fired: g.fired, pending: g.pending })
         if (ev.kind === 'image' && g.fired) {
           if (ev.path) startIndependent($, run, ev.path, ev.hash ?? '')
@@ -86,8 +88,10 @@ export function registerGate(on: On): void {
         }
         if (ev.kind === 'next-item' && g.fired) say.push(`Runbook trigger: before you change the work for this cause, call the Skill \`runbook:${g.fired}\` on it.`)
       }
-      return { run, out: say }
+      return { run, out: { say, asked } }
     })
+    // Waited for outside the lock: every other tool call's hook queues on it, and that queueing is their own time.
+    if (asked) notes.unshift(opinionText(await secondOpinion($, asked, asked.pending.image, asked.pending.seen)))
     return notes.length ? { ...r, context: [...(r.context ?? []), ...notes] } : r
   })
 
